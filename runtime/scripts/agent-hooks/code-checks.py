@@ -670,6 +670,16 @@ def self_update(lines, added, path=""):
             yield number, "свой Update у объекта: кадр ему передаёт владелец (Refresh-система через UI-сервис)"
 
 
+def null_visibility(lines, added, path=""):
+    # ARCHITECTURE_GUIDELINES.md, «UI-сервисы»: у каждого вида объекта в UI свой метод, а вид выбирает система.
+    # Видимость по сравнению с null значит, что вызывающий передаёт null вместо отдельного вызова для вида без этой части.
+    if "Assets/Code/" not in path or "/Tests/" in path or "/Plugins/" in path:
+        return
+    for number in sorted(added):
+        if number <= len(lines) and re.search(r"\.SetActive\([^;]*(?:[!=]=\s*null\b|IsNullOrEmpty\()", lines[number - 1]):
+            yield number, "видимость по null: дай этому виду объекта свой метод, а не null в аргументе"
+
+
 def animator_lifecycle(lines, added, path=""):
     # ARCHITECTURE_GUIDELINES.md, «Границы зависимостей»: у <Owner>Animator нет своих Unity-колбэков; Initialize и
     # CleanUp ему зовёт владелец из своих Start/OnDestroy или фабрика.
@@ -1668,7 +1678,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           single_return_getter, awake_method, inline_member_condition, inserted_in_list, component_value_initializer, component_record,
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard)
-PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
+PATH_CHECKS = (refresh_method_name, unity_time, self_update, null_visibility, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template)
 
 
@@ -2762,6 +2772,17 @@ def self_test():
     assert flagged == [1, 2, 3, 4, 5, 11], flagged
     assert not list(purchase_word(purchase_lines, every_line, "src/game/Assets/Plugins/Store/Store.cs")), "SDK code stays out"
     print("purchase-word self-test ok")
+
+    visibility = ["MessageContainer.SetActive(message != null);",
+                  "MessageText.gameObject.SetActive(!string.IsNullOrEmpty(message));",
+                  "MessageContainer.SetActive(true);",
+                  "Icon.SetActive(sprite == null);",
+                  "RectTransformUtility.ScreenPointToLocalPointInRectangle(Area, screenPoint, cam: null, out Vector2 handPosition);"]
+    hint_path = "src/game/Assets/Code/Gameplay/Features/Tutorial/Behaviours/TutorialHint.cs"
+    flagged = [number for number, _ in null_visibility(visibility, set(range(1, len(visibility) + 1)), hint_path)]
+    assert flagged == [1, 2, 4], flagged
+    assert not list(null_visibility(visibility, {1}, "src/game/Assets/Code/Tests/PlayMode/TutorialHintTests.cs")), "Tests stay out"
+    print("null-visibility self-test ok")
 
     reroll = ["if (request.isUseRerollRequest && slotSnapshots == null)", "    continue;", "",
               "if (request.isUseRerollRequest && !TrySpendReroll())", "    continue;"]
