@@ -671,13 +671,13 @@ def self_update(lines, added, path=""):
 
 
 def null_visibility(lines, added, path=""):
-    # ARCHITECTURE_GUIDELINES.md, «UI-сервисы»: у каждого вида объекта в UI свой метод, а вид выбирает система.
-    # Видимость по сравнению с null значит, что вызывающий передаёт null вместо отдельного вызова для вида без этой части.
+    # ARCHITECTURE_GUIDELINES.md, «UI-сервисы»: часть UI показывают методом с данными и прячут методом без аргументов,
+    # а что вызвать, решает система. Видимость по сравнению с null значит, что вызывающий передаёт null вместо скрытия части.
     if "Assets/Code/" not in path or "/Tests/" in path or "/Plugins/" in path:
         return
     for number in sorted(added):
         if number <= len(lines) and re.search(r"\.SetActive\([^;]*(?:[!=]=\s*null\b|IsNullOrEmpty\()", lines[number - 1]):
-            yield number, "видимость по null: дай этому виду объекта свой метод, а не null в аргументе"
+            yield number, "видимость по null: дай этой части пару показа с данными и скрытия, а не null в аргументе"
 
 
 def animator_lifecycle(lines, added, path=""):
