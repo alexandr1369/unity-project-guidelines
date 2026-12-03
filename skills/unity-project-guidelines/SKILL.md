@@ -53,7 +53,7 @@ description: Применяй общие правила команды при р
 | Графика, шейдеры, производительность кадра на мобильных | [MOBILE_RENDERING.md](MOBILE_RENDERING.md) |
 | 3D-модель, текстуры и анимация по референсу: Blender, генерация, сверка, готовность | [REFERENCE_ART.md](REFERENCE_ART.md) |
 | Сторонние SDK и интеграции | [INTEGRATION_GUIDELINES.md](INTEGRATION_GUIDELINES.md) |
-| Unity-сборки и кеши | [UNITY_BUILD_GUIDELINES.md](UNITY_BUILD_GUIDELINES.md) |
+| Unity-сборки, кеши и сводка билда для команды | [UNITY_BUILD_GUIDELINES.md](UNITY_BUILD_GUIDELINES.md) |
 | Проверки после импорта макета Figma | [FIGMA_EXPORT_CHECKLIST.md](FIGMA_EXPORT_CHECKLIST.md) |
 | Нативная интро-шторка CurtainForge | [INTRO_CURTAIN.md](INTRO_CURTAIN.md) |
 | ECS на Entitas, только при его наличии | [OPTIONAL_ENTITAS.md](OPTIONAL_ENTITAS.md) |

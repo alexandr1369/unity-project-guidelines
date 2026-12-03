@@ -224,6 +224,26 @@ class HookTests(unittest.TestCase):
                 self.assertIn("## Вопросы геймдизайну и владельцу", context)
                 self.assertIn("готовом сообщении для пересылки", context)
 
+    def test_request_for_build_summary_injects_summary_rules(self):
+        prompts = ["И краткую сводку в нашем стиле ток по самому главному плиз",
+                   "Ты мне сообщение для команды не отдал вроде же?",
+                   "Го додумаем все сообщение, в конце пометку для тестера",
+                   "Напиши тестерам, что нового в билдике"]
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                context = json.loads(self.hook("", script="prompt-reminders.py", prompt=prompt))["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("## Сводка билда для команды", context)
+                self.assertIn("«Билдик N в сторе для тестеров!»", context)
+                self.assertIn("Билд теперь в новом приложении", context)
+                self.assertNotIn("готовом сообщении для пересылки", context)
+
+    def test_other_requests_do_not_inject_build_summary_rules(self):
+        prompts = ["Собери билд и поставь на планшет", "Сделай мне сообщение для человека, который этим занимается",
+                   "Покажи сообщение в консоли после запуска"]
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                self.assertNotIn("Сводка билда", self.hook("", script="prompt-reminders.py", prompt=prompt))
+
     def test_owner_asking_himself_does_not_inject_questions_rules(self):
         prompts = ["Хотел спросить, почему упал билд", "Спросить хочу, всё ли собралось",
                    "Покажи сообщение в консоли после запуска"]
