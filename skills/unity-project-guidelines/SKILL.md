@@ -51,7 +51,7 @@ description: Применяй общие правила команды при р
 | Игровая и UI-анимация, последовательность, тайминги и ввод | [ANIMATION_GUIDELINES.md](ANIMATION_GUIDELINES.md) |
 | Состав сцен | [SCENE_COMPOSITION.md](SCENE_COMPOSITION.md) |
 | Графика, шейдеры, производительность кадра на мобильных | [MOBILE_RENDERING.md](MOBILE_RENDERING.md) |
-| 3D-модель, текстуры и анимация по референсу: Blender, генерация, сверка, готовность | [REFERENCE_ART.md](REFERENCE_ART.md) |
+| 3D-модель, текстуры и анимация по референсу: Blender, генерация, вырезка фона у картинок и роликов, сверка, готовность | [REFERENCE_ART.md](REFERENCE_ART.md) |
 | Сторонние SDK и интеграции | [INTEGRATION_GUIDELINES.md](INTEGRATION_GUIDELINES.md) |
 | Unity-сборки, кеши и сводка билда для команды | [UNITY_BUILD_GUIDELINES.md](UNITY_BUILD_GUIDELINES.md) |
 | Проверки после импорта макета Figma | [FIGMA_EXPORT_CHECKLIST.md](FIGMA_EXPORT_CHECKLIST.md) |
