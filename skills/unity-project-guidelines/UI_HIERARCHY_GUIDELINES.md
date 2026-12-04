@@ -28,6 +28,7 @@
 | `_slider` | корень `Slider` | `Progress_slider` |
 | `_image` | `Image` | `Background_image` |
 | `_rawImage` | `RawImage` | `Video_rawImage` |
+| `_particle` | `UIParticle`: частицы внутри канваса | `ConfettiShower_particle` |
 | `_text` | `Text` или `TMP_Text` | `Header_text` |
 | `_input` | поле ввода | `Name_input` |
 | `_scroll` | корень `ScrollRect` | `Content_scroll` |
