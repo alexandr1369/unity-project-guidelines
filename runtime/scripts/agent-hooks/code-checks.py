@@ -648,6 +648,34 @@ def emit_method_name(lines, added, path=""):
             yield number, "метод Emit…: Emit — только в имени системы, метод называй Create<Компонент> по создаваемой сущности"
 
 
+ENTITY_CHAIN = re.compile(r"\s*(?:Create\w*Entity\.Empty|[\w.]*\bCreateEntity)\(\)")
+CHAIN_COMPONENT = re.compile(r"\.(?:Add|Replace)(?P<added>[A-Z]\w*)\s*\(|\.is(?P<flag>[A-Z]\w*)\s*=\s*true\b")
+
+
+def entity_creation_name(lines, added, path=""):
+    # OPTIONAL_ENTITAS.md, «Канон именования»: метод, который только создаёт сущность, называется Create и полным именем
+    # компонента, по которому её найдёт система: Request или Action, иначе маркер вида; если может не создать — TryCreate.
+    # Обработчики On… названы своим входом, методы Emit… ловит emit_method_name.
+    if "Assets/Code/" not in path or any(part in f"/{path}" for part in CODE_EXCLUDES):
+        return
+    for method in method_spans(blank_literals("\n".join(lines))):
+        name, result = method["name"], method["type"]
+        if (result not in ("void", "bool") or {"public", "protected", "internal", "override"} & set(method["modifiers"])
+                or re.match(r"(?:On|Emit)[A-Z]", name) or not added.intersection(range(method["declaration"], method["closing"] + 1))):
+            continue
+        body = re.sub(r"\bif\s*\([^()]*\)|\breturn\s+(?:true|false)\b", ";", method["body"]) if result == "bool" else method["body"]
+        statements = [statement for statement in re.sub(r"[{}]", ";", body).split(";") if statement.strip()]
+        if len(statements) != 1 or not ENTITY_CHAIN.match(statements[0]):
+            continue
+        matches = list(CHAIN_COMPONENT.finditer(statements[0]))
+        components = [match["added"] or match["flag"] for match in matches]
+        flags = [match["flag"] for match in matches if match["flag"]]
+        kinds = [component for component in components if component.endswith(("Request", "Action"))] or flags or components
+        expected = [("TryCreate" if result == "bool" else "Create") + kind for kind in dict.fromkeys(kinds)]
+        if expected and name not in expected:
+            yield method["declaration"], f"{name} только создаёт сущность: называй его по её компоненту — {' или '.join(expected)}"
+
+
 PURCHASE_SYNONYMS = {"buy": "Purchase", "bought": "Purchased"}
 DECLARED_NAME = re.compile(
     r"(?<![\w.])(?!(?:return|new|await|throw|case|goto|else|in|is|as|out|ref|params|this|using|yield|when|where|from|select|let|"
@@ -1743,7 +1771,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
-               purchase_word, text_template, duration_fraction, emit_method_name)
+               purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -2885,6 +2913,64 @@ def self_test():
     flagged = [number for number, _ in emit_method_name(emits, set(range(1, len(emits) + 1)), animator_path)]
     assert flagged == [1, 2], flagged
     print("duration-fraction and emit-method self-test ok")
+
+    creators = """private static void CreateMoveAction(int fromSlotId, int ticket)
+{
+    CreateEntity.Empty()
+        .AddInteractTicket(ticket)
+        .AddFromSlotId(fromSlotId)
+        .isMoveCoinsAction = true;
+}
+private static void CreateMoveCoinsAction(int ticket) =>
+    CreateEntity.Empty().AddInteractTicket(ticket).isMoveCoinsAction = true;
+private bool TryRequestTargetingCancellation()
+{
+    if (_targetingInteracts.count == 0)
+        return false;
+
+    CreateEntity.Empty()
+        .isCancelBoosterTargetingRequest = true;
+
+    return true;
+}
+private bool TryCreateCancelBoosterTargetingRequest()
+{
+    if (_targetingInteracts.count == 0)
+        return false;
+
+    CreateEntity.Empty().isCancelBoosterTargetingRequest = true;
+    return true;
+}
+private void RequestItemPurchase() =>
+    CreateMetaEntity.Empty().AddShopItemId(_shopItemId).With(x => x.isPurchaseRequest = true);
+private static void CreateMissClick(int ticket)
+{
+    CreateEntity.Empty()
+        .AddInteractTicket(ticket)
+        .isMissClick = true;
+}
+private static void CreateInteractTicket(int ticket) =>
+    CreateEntity.Empty().AddInteractTicket(ticket).isMissClick = true;
+private void SelectSlot(GameEntity interact, GameEntity click)
+{
+    CreateEntity.Empty().AddFromSlotId(click.SlotClick).isSelectSlotAction = true;
+    interact.AddFromSlotId(click.SlotClick);
+}
+private void OnPurchaseButtonClick()
+{
+    CreateEntity.Empty().AddFromSlotId(_slotId).isPurchaseSlotAction = true;
+}
+public void Execute()
+{
+    CreateMetaEntity.Empty().isTick = true;
+}""".split("\n")
+    every_line = set(range(1, len(creators) + 1))
+    system_path = "src/game/Assets/Code/Gameplay/Features/Interact/Systems/HandleBoardClickSystem.cs"
+    flagged = [number for number, _ in entity_creation_name(creators, every_line, system_path)]
+    assert flagged == [1, 10, 28, 36], flagged
+    assert not list(entity_creation_name(creators, {12}, "src/game/Assets/Code/Tests/PlayMode/InteractTests.cs")), "Tests stay out"
+    assert not list(entity_creation_name(creators, {8, 9}, system_path)), "Untouched methods stay"
+    print("entity-creation-name self-test ok")
 
     reroll = ["if (request.isUseRerollRequest && slotSnapshots == null)", "    continue;", "",
               "if (request.isUseRerollRequest && !TrySpendReroll())", "    continue;"]
