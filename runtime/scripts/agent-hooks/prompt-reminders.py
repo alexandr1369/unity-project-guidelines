@@ -9,6 +9,7 @@
 # На сообщение о слиянии кладёт переключение владельца на следующий PR первым шагом и сверку карточек.
 # На сообщение о карточке трекера или о взятии задачи кладёт раздел о карточках трекера: перевод в «В работе» — первым действием.
 # Туда же кладёт просроченный архитектурный аудит: счётчик читает audit_due.py, память ассистента его не ведёт.
+# Так же раз в две недели — сверку неиспользуемых спрайтов Figma, срок тоже ведёт audit_due.py.
 import json
 import os
 import re
@@ -105,6 +106,9 @@ cwd = data.get("cwd") or os.getcwd()
 audit = audit_due.context(cwd, session, refresh=False, repeat=False)
 if audit:
     reminders.append(audit)
+sprites = audit_due.sprites_context(cwd, session)
+if sprites:
+    reminders.append(sprites)
 deferred = deferred_reminder(cwd)
 if deferred:
     reminders.append(deferred)

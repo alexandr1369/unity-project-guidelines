@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -106,6 +107,28 @@ class HookTests(unittest.TestCase):
         self.assertIn("purchase-word self-test ok", result.stdout)
         self.assertIn("vendor-package-files self-test ok", result.stdout)
         self.assertIn("destructed-filter self-test ok", result.stdout)
+
+    def test_periodic_reminder_self_tests(self):
+        for script, marker in (("audit_due.py", "self-test ok"), ("unused-sprites.py", "unused-sprites self-test ok")):
+            result = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), "--self-test"],
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(marker, result.stdout)
+
+    def test_unused_sprites_check_is_reminded_two_weeks_after_last_run(self):
+        def context():
+            output = self.hook("", script="prompt-reminders.py", prompt="Покажи текущий баланс гемов")
+            return json.loads(output)["hookSpecificOutput"]["additionalContext"] if output.strip() else ""
+
+        self.assertNotIn("спрайты Figma", context())
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "unused-sprites.py")], cwd=self.repo,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Спрайтов без ссылок старше 14 дн. нет.", result.stdout)
+        self.assertNotIn("спрайты Figma", context())
+        checked = self.repo / ".git" / "unused-sprites-checked.json"
+        checked.write_text(json.dumps({"at": time.time() - 15 * 86400}), encoding="utf-8")
+        self.assertIn("Пора сверить неиспользуемые спрайты Figma: прошлая сверка — 15 дн. назад", context())
 
     def test_new_production_comments_block_commit(self):
         comments = ("// Board уменьшит общий счётчик позже; после collapse останутся только анимации результата.", "/* Read this first. */",

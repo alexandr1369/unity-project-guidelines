@@ -3,6 +3,8 @@
 # Порог — восемь влитых PR после строки «Последний проход — PR #N» в TASKS.md.
 # Открытый PR не считается. Хук напоминает на первом сообщении сессии и сразу
 # после merge или fetch/pull. Новая сессия напомнит снова, пока строка не сдвинута.
+# Здесь же срок сверки неиспользуемых спрайтов Figma: две недели после последнего запуска
+# unused-sprites.py, который пишет время в .git проекта. Пока скрипт в проекте не запускали, напоминания нет.
 import json
 import os
 import re
@@ -13,6 +15,10 @@ import time
 EVERY = 8
 LAST_AUDIT = re.compile(r"Последний проход — PR #(\d+)")
 CACHE_SECONDS = 900
+SPRITES_EVERY_DAYS = 14
+DAY = 86400
+AUDIT_TOLD = "audit-due-reminded.json"
+SPRITES_TOLD = "unused-sprites-reminded.json"
 
 
 def due(last_audit, merged_numbers):
@@ -94,15 +100,15 @@ def merged_numbers(cwd, refresh):
     return numbers
 
 
-def told_path(cwd):
+def told_path(cwd, name):
     git_dir = git_path(cwd, ["git", "rev-parse", "--git-common-dir"])
     if not git_dir:
         return None
-    return os.path.join(git_dir, "audit-due-reminded.json")
+    return os.path.join(git_dir, name)
 
 
-def already_told(cwd, session, signature):
-    path = told_path(cwd)
+def already_told(cwd, session, signature, name=AUDIT_TOLD):
+    path = told_path(cwd, name)
     if not path or not session:
         return False
     try:
@@ -112,8 +118,8 @@ def already_told(cwd, session, signature):
     return saved.get("session") == session and saved.get("signature") == signature
 
 
-def mark_told(cwd, session, signature):
-    path = told_path(cwd)
+def mark_told(cwd, session, signature, name=AUDIT_TOLD):
+    path = told_path(cwd, name)
     if not path or not session:
         return
     json.dump({"session": session, "signature": signature}, open(path, "w", encoding="utf-8"))
@@ -139,6 +145,51 @@ def context(cwd, session, refresh, repeat):
     return reminder(last, since)
 
 
+def sprites_checked_path(cwd):
+    git_dir = git_path(cwd, ["git", "rev-parse", "--git-common-dir"])
+    if not git_dir:
+        return None
+    return os.path.join(git_dir, "unused-sprites-checked.json")
+
+
+def mark_sprites_checked(cwd):
+    path = sprites_checked_path(cwd)
+    if path:
+        json.dump({"at": time.time()}, open(path, "w", encoding="utf-8"))
+
+
+def sprites_overdue_days(checked_at, now):
+    days = int((now - checked_at) // DAY)
+    return days if days >= SPRITES_EVERY_DAYS else None
+
+
+def sprites_reminder(days):
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "unused-sprites.py")
+    return (
+        "Пора сверить неиспользуемые спрайты Figma: прошлая сверка — %d дн. назад. Текущую просьбу доделай и прогони "
+        "`python3 \"%s\"` из папки проекта. Непустой список отдай владельцу вопросом: папки, возраст, самые крупные. "
+        "Удаляй только после его «да» — UI_HIERARCHY_GUIDELINES.md, «Атласы спрайтов». Запуск скрипта сдвигает срок."
+        % (days, script))
+
+
+def sprites_context(cwd, session):
+    path = sprites_checked_path(cwd)
+    if not path:
+        return ""
+    try:
+        checked_at = json.load(open(path, encoding="utf-8"))["at"]
+    except (OSError, ValueError, KeyError):
+        return ""
+    days = sprites_overdue_days(checked_at, time.time())
+    if days is None:
+        return ""
+    signature = "sprites:%d" % checked_at
+    if already_told(cwd, session, signature, SPRITES_TOLD):
+        return ""
+    mark_told(cwd, session, signature, SPRITES_TOLD)
+    return sprites_reminder(days)
+
+
 def self_test():
     assert due(147, list(range(148, 155))) is None
     eight = due(147, list(range(148, 156)))
@@ -152,6 +203,9 @@ def self_test():
     assert LAST_AUDIT.search(sample).group(1) == "147"
     assert "Восьмой — PR #155" in reminder(147, ten)
     assert "влиты 10" in reminder(147, ten)
+    assert sprites_overdue_days(0, 14 * DAY - 1) is None
+    assert sprites_overdue_days(0, 14 * DAY) == 14
+    assert "15 дн." in sprites_reminder(15) and "unused-sprites.py" in sprites_reminder(15)
     print("self-test ok")
 
 
