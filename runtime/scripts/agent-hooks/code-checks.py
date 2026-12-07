@@ -624,6 +624,30 @@ def refresh_method_name(lines, added, path=""):
             yield number, "метод с Refresh вне системы: называй его Update… по обновляемой части"
 
 
+DURATION_FRACTION = re.compile(r"\b[A-Za-z_]\w*Duration\s*\*\s*\d*\.\d+f?\b|(?<![\w.])\d*\.\d+f?\s*\*\s*[A-Za-z_]\w*Duration\b")
+
+
+def duration_fraction(lines, added, path=""):
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: у каждого шага программной анимации своё сериализованное поле.
+    # Доля общего поля литералом (ShakeDuration * 0.25f) — зашитая настройка, которую не подобрать в Inspector.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and DURATION_FRACTION.search(source[number - 1]):
+            yield number, "доля длительности литералом: у шага анимации своё сериализованное поле"
+
+
+def emit_method_name(lines, added, path=""):
+    # OPTIONAL_ENTITAS.md, «Канон именования»: Emit — глагол только в имени системы. Метод, который создаёт сущность,
+    # называется Create<Компонент> по компоненту, который она получает.
+    if "Assets/Code/" not in path or "/Plugins/" in path:
+        return
+    for number in sorted(added):
+        if number <= len(lines) and re.match(r"\s*(?:(?:private|public|protected|internal|static)\s+)+[\w<>\[\],.?]+\s+Emit[A-Z]\w*(?<!System)\s*\(", lines[number - 1]):
+            yield number, "метод Emit…: Emit — только в имени системы, метод называй Create<Компонент> по создаваемой сущности"
+
+
 PURCHASE_SYNONYMS = {"buy": "Purchase", "bought": "Purchased"}
 DECLARED_NAME = re.compile(
     r"(?<![\w.])(?!(?:return|new|await|throw|case|goto|else|in|is|as|out|ref|params|this|using|yield|when|where|from|select|let|"
@@ -1719,7 +1743,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
-               purchase_word, text_template)
+               purchase_word, text_template, duration_fraction, emit_method_name)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -2841,6 +2865,26 @@ def self_test():
     assert flagged == [1, 2, 3, 4, 5, 11], flagged
     assert not list(purchase_word(purchase_lines, every_line, "src/game/Assets/Plugins/Store/Store.cs")), "SDK code stays out"
     print("purchase-word self-test ok")
+
+    animator_path = "src/game/Assets/Code/Gameplay/Coins/CoinAnimator.cs"
+    fractions = ["float swingDuration = ShakeDuration * 0.375f;",
+                 ".Append(transform.DOMove(target, ShakeDuration * .25f))",
+                 ".Insert(delay + 0.5f * MoveDuration, scale)",
+                 ".Append(transform.DOMove(target, ShakeOutDuration).SetEase(ShakeEase))",
+                 "float delay = order * MoveDelayBetweenCoins;",
+                 "float total = MoveDuration * 2;",
+                 "string text = \"Duration * 0.5f\";"]
+    flagged = [number for number, _ in duration_fraction(fractions, set(range(1, len(fractions) + 1)), animator_path)]
+    assert flagged == [1, 2, 3], flagged
+    assert not list(duration_fraction(fractions, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
+    emits = ["private void EmitSlotAnimationFinished(int slotId)",
+             "private static void EmitMissClick(int interactTicket)",
+             "public EmitTickSystem(IStaticDataService staticData, ITimeProvider time)",
+             "EmitMissClick(interactTicket);",
+             "private void CreateSlotAnimationFinishedRequest(int slotId)"]
+    flagged = [number for number, _ in emit_method_name(emits, set(range(1, len(emits) + 1)), animator_path)]
+    assert flagged == [1, 2], flagged
+    print("duration-fraction and emit-method self-test ok")
 
     reroll = ["if (request.isUseRerollRequest && slotSnapshots == null)", "    continue;", "",
               "if (request.isUseRerollRequest && !TrySpendReroll())", "    continue;"]
