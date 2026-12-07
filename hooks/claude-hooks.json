@@ -60,6 +60,28 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash|mcp__.*__(run_tests|get_test_job)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${CLAUDE_PLUGIN_ROOT}/runtime/scripts/agent-hooks/run-installed.py\" test-failure-reminder.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -B \"${CLAUDE_PLUGIN_ROOT}/runtime/scripts/agent-hooks/run-installed.py\" test-failure-reminder.py",
+            "timeout": 10
+          }
+        ]
       }
     ]
   }

@@ -932,8 +932,8 @@ class HookTests(unittest.TestCase):
 
 
 class CardReminderTests(unittest.TestCase):
-    def reminder(self, tool, tool_input):
-        event = {"cwd": str(ROOT), "tool_name": tool, "tool_input": tool_input}
+    def reminder(self, tool, tool_input, tool_response=None):
+        event = {"cwd": str(ROOT), "tool_name": tool, "tool_input": tool_input, "tool_response": tool_response}
         result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "gd-card-reminder.py")], input=json.dumps(event),
                                 capture_output=True, text=True, timeout=15)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -948,12 +948,81 @@ class CardReminderTests(unittest.TestCase):
                 self.assertIn("## Что брать из материалов геймдизайна", context["additionalContext"])
                 self.assertIn("раздели её на 200", context["additionalContext"])
 
+    def test_card_read_lists_links_from_description_and_comments(self):
+        drive = "https://drive.google.com/file/d/1"
+        card = {"cards": {"nodes": [{
+            "desc": "Макет: https://www.figma.com/design/abc?node-id=1-2.",
+            "webUrl": "https://trello.com/c/YVFb7IVV",
+            "members": [{"avatarUrl": "https://trello-members.s3.amazonaws.com/a.png"}],
+            "comments": [{"text": f'Видео [{drive}]({drive} "smartCard-inline")',
+                          "creator": {"avatarUrl": "https://trello-members.s3.amazonaws.com/b.png"}}]}]}}
+        for response in (json.dumps(card), [{"type": "text", "text": json.dumps(card)}], card):
+            with self.subTest(response=type(response).__name__):
+                context = json.loads(self.reminder("mcp__0335a559__trelloReadCard", {"action": "get"}, response))
+                context = context["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("- https://www.figma.com/design/abc?node-id=1-2\n", context)
+                self.assertEqual(context.count(drive), 1)
+                self.assertNotIn("trello-members", context)
+                self.assertNotIn("trello.com/c/", context)
+                self.assertIn("list_attachments", context)
+                self.assertIn("перед передачей МР перечитай", context)
+
     def test_card_lists_writes_and_other_tools_stay_silent(self):
         for tool, tool_input in (("mcp__0335a559__trelloWriteCard", {"action": "move"}), ("Bash", {"command": "ls"}),
                                  ("mcp__0335a559__trelloReadCard", {"action": "list_by_list"}),
                                  ("mcp__claude-in-chrome__navigate", {"url": "https://github.com"})):
             with self.subTest(tool=tool):
                 self.assertEqual(self.reminder(tool, tool_input), "")
+
+
+class TestFailureReminderTests(unittest.TestCase):
+    def reminder(self, tool, tool_input, **event):
+        event.update({"cwd": str(ROOT), "tool_name": tool, "tool_input": tool_input})
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "test-failure-reminder.py")], input=json.dumps(event),
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_failed_run_reminds_to_fix_tests_without_asking(self):
+        running = {"result": {"data": {"status": "running", "progress": {"failures_so_far": [
+            {"full_name": "Code.Tests.PlayMode.LevelVictoryVideoTests.WhenVideoReportsAnError", "message": "Expected"}]}}}}
+        not_started = {"result": {"data": {"status": "failed", "error": "Test job failed to initialize"}}}
+        test_run = '<test-run id="2" testcasecount="246" result="Failed(Child)" total="246" passed="245" failed="1">'
+        cases = (("Bash", {"command": "grep '<test-run' playmode.xml"},
+                  {"tool_response": {"stdout": test_run, "stderr": "", "interrupted": False}}),
+                 ("Bash", {"command": "scripts/run_editmode.sh"}, {"hook_event_name": "PostToolUseFailure",
+                  "error": "Exit code 1\n\x1b[31m\x1b[1mSummary: FAIL\x1b[0m  total=280 passed=279 failed=1"}),
+                 ("Bash", {"command": "scripts/run_playmode_isolated.sh"},
+                  {"tool_response": {"stdout": "\x1b[31m\x1b[1mFAIL\x1b[0m Unity produced no result xml"}}),
+                 ("Bash", {"cmd": "tail unity.log"},
+                  {"tool_response": "Test run completed. Exiting with code 2 (Failed). One or more tests failed."}),
+                 ("mcp__unityMCP__get_test_job", {"job_id": "1"},
+                  {"tool_response": [{"type": "text", "text": json.dumps(running)}]}),
+                 ("mcp__unityMCP__get_test_job", {"job_id": "1"}, {"tool_response": not_started}))
+        for tool, tool_input, event in cases:
+            with self.subTest(tool=tool, event=event):
+                output = json.loads(self.reminder(tool, tool_input, **event))["hookSpecificOutput"]
+                self.assertEqual(output["hookEventName"], event.get("hook_event_name", "PostToolUse"))
+                self.assertIn("почини сам", output["additionalContext"])
+                self.assertIn("не спрашивай «починить?»", output["additionalContext"])
+
+    def test_passed_runs_and_other_output_stay_silent(self):
+        passed = {"result": {"data": {"status": "succeeded", "progress": {"failures_so_far": []},
+                                      "result": {"summary": {"total": 16, "passed": 16, "failed": 0}}}}}
+        cases = (("Bash", {"command": "grep '<test-run' playmode.xml"},
+                  {"tool_response": {"stdout": '<test-run result="Passed" total="246" passed="246" failed="0">'}}),
+                 ("Bash", {"command": "scripts/run_playmode_isolated.sh"},
+                  {"tool_response": {"stdout": "Summary: PASS  total=246 passed=246 failed=0"}}),
+                 ("Bash", {"command": "gh run list --json status"}, {"tool_response": {"stdout": '{"status": "failed", "failed": 3}'}}),
+                 ("Bash", {"command": "dotnet build"}, {"tool_response": {"stdout": "Build FAILED."}}),
+                 ("Bash", {"command": "cat scripts/run_editmode.sh"},
+                  {"tool_response": {"stdout": 'echo "${RED}${BOLD}Summary: FAIL${RESET}  total=$TOTAL passed=$PASSED"'}}),
+                 ("mcp__unityMCP__get_test_job", {"job_id": "1"}, {"tool_response": [{"type": "text", "text": json.dumps(passed)}]}),
+                 ("mcp__unityMCP__read_console", {"action": "get"}, {"tool_response": 'result="Failed" "status": "failed"'}),
+                 ("Read", {"file_path": "playmode.xml"}, {"tool_response": 'result="Failed"'}))
+        for tool, tool_input, event in cases:
+            with self.subTest(tool=tool, event=event):
+                self.assertEqual(self.reminder(tool, tool_input, **event), "")
 
 
 class GuidelinesPathTests(unittest.TestCase):
@@ -1020,11 +1089,11 @@ class RuntimePackageTests(unittest.TestCase):
         self.assertEqual(sources["unity-project-guidelines"], ROOT.resolve())
         self.assertEqual(sources["unity-project-hooks"], RUNTIME.resolve())
 
-    def test_codex_runtime_has_six_unique_local_handlers(self):
+    def test_codex_runtime_has_seven_unique_local_handlers(self):
         handlers = self.handlers(RUNTIME / ".codex-plugin" / "plugin.json", RUNTIME)
-        self.assertEqual(len(handlers), 6)
-        self.assertCountEqual([event for event, _ in handlers],
-                              ["UserPromptSubmit", "PreToolUse", "PreToolUse", "PreToolUse", "PostToolUse", "PostToolUse"])
+        self.assertEqual(len(handlers), 7)
+        self.assertCountEqual([event for event, _ in handlers], ["UserPromptSubmit", "PreToolUse", "PreToolUse", "PreToolUse",
+                                                                 "PostToolUse", "PostToolUse", "PostToolUse"])
         scripts = []
         for _, handler in handlers:
             arguments = shlex.split(handler["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(RUNTIME)))
@@ -1034,18 +1103,19 @@ class RuntimePackageTests(unittest.TestCase):
             if arguments[0] == "python3":
                 self.assertIn("-B", arguments)
             scripts.append(script.name)
-        self.assertCountEqual(scripts, ["commit-guard.py", "verify-builds.sh", "mcp-long-command-guard.py",
-                                        "prompt-reminders.py", "pr-description-reminder.py", "gd-card-reminder.py"])
+        self.assertCountEqual(scripts, ["commit-guard.py", "verify-builds.sh", "mcp-long-command-guard.py", "prompt-reminders.py",
+                                        "pr-description-reminder.py", "gd-card-reminder.py", "test-failure-reminder.py"])
 
     def test_claude_main_plugin_points_once_to_same_runtime(self):
         handlers = self.handlers(ROOT / ".claude-plugin" / "plugin.json", ROOT)
-        self.assertEqual(len(handlers), 6)
+        self.assertEqual(len(handlers), 8)
         commands = [shlex.split(handler["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT))) for _, handler in handlers]
         self.assertTrue(all(command[:3] == ["python3", "-B", str(SCRIPTS / "run-installed.py")] for command in commands))
         scripts = [command[3] for command in commands]
         self.assertTrue(all((SCRIPTS / script).is_file() for script in scripts))
-        self.assertCountEqual(scripts, ["commit-guard.py", "verify-builds.sh", "mcp-long-command-guard.py",
-                                        "prompt-reminders.py", "pr-description-reminder.py", "gd-card-reminder.py"])
+        self.assertCountEqual(scripts, ["commit-guard.py", "verify-builds.sh", "mcp-long-command-guard.py", "prompt-reminders.py",
+                                        "pr-description-reminder.py", "gd-card-reminder.py", "test-failure-reminder.py",
+                                        "test-failure-reminder.py"])
 
     def test_claude_hooks_run_the_installed_version(self):
         with tempfile.TemporaryDirectory() as temporary:
