@@ -1400,6 +1400,22 @@ def vendor_package_files(cwd):
     return found
 
 
+def audio_preload(cwd):
+    # ARCHITECTURE_GUIDELINES.md, «Границы зависимостей»: звук импортируется без Preload Audio Data, данные грузит
+    # аудиосервис в Preload…Sounds. С предзагрузкой Unity грузит клип вместе с конфигом при старте игры.
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR", "-z"], cwd).split("\0"):
+        if not path.endswith(".meta") or "Assets/" not in path or "/Plugins/" in path:
+            continue
+        lines = run(["git", "show", f":{path}"], cwd).split("\n")
+        if "AudioImporter:" not in lines:
+            continue
+        added = added_lines(cwd, path)
+        found.extend(f"{path}:{number}: звук с предзагрузкой: выключи Preload Audio Data, данные грузит аудиосервис в Preload…Sounds"
+                     for number, line in enumerate(lines, 1) if number in added and line.strip() == "preloadAudioData: 1")
+    return found
+
+
 def foreign_app_config(cwd):
     # INTEGRATION_GUIDELINES.md, «Установка SDK»: файл приложения из кабинета Firebase (`google-services.json`,
     # `GoogleService-Info.plist`) относится к одному приложению. Коммит, который трогает такой файл или настройки
@@ -1939,7 +1955,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -2676,6 +2692,35 @@ def self_test():
         git("rm", "-q", "--", android, ios)
         assert not foreign_app_config(cwd), "Removing the files of the old application is allowed"
     print("foreign-app-config self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(path, source):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            git("add", "--", path)
+
+        def audio_meta(preload):
+            return (f"fileFormatVersion: 2\nAudioImporter:\n  defaultSettings:\n    loadType: 0\n    preloadAudioData: {preload}\n"
+                    f"  platformSettingOverrides: {{}}\n")
+
+        voice = "src/game/Assets/ResourcesStatic/UI/Mascot/mascot_wave.wav.meta"
+        git("init", "-q")
+        stage(voice, audio_meta(1))
+        stage("src/game/Assets/Plugins/Vendor/Sounds/click.wav.meta", audio_meta(1))
+        stage("src/game/Assets/ResourcesStatic/UI/Shop/icon.png.meta", "fileFormatVersion: 2\nTextureImporter:\n  preloadAudioData: 1\n")
+        assert [problem.split(":")[0] for problem in audio_preload(cwd)] == [voice], "Only project sounds with preload are caught"
+        stage(voice, audio_meta(0))
+        assert not audio_preload(cwd), "A sound without preload passes"
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+            "commit", "-qm", "Fixture")
+        Path(cwd, voice).write_text(audio_meta(0) + "  userData: \n")
+        git("add", "--", voice)
+        assert not audio_preload(cwd), "Untouched preload lines are not checked"
+    print("audio-preload self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
