@@ -1146,6 +1146,51 @@ def system_direct_save(cwd):
     return found
 
 
+COLLECTION_INTERFACES = ("IEnumerable", "IReadOnlyList", "IReadOnlyCollection", "IReadOnlyDictionary", "IList", "ICollection",
+                         "IDictionary", "ISet", "IComparer", "IEqualityComparer")
+DIRECT_THROW = re.compile(r"\bthrow\s+new\s+(?!OperationCanceledException\b)\w*Exception\s*\(")
+
+
+def receives_dependencies(lines):
+    # Класс получает зависимости из контейнера: метод с [Inject] или конструктор, который принимает сервис или контекст.
+    text = "\n".join(lines)
+    if re.search(r"\bstatic\s+class\b|:\s*ScriptableObject\b", text):
+        return False
+    if "[Inject]" in text:
+        return True
+    classes = set(re.findall(r"\bclass\s+(\w+)", text))
+    for constructor in re.finditer(r"\bpublic\s+(?P<name>\w+)\s*\((?P<parameters>[^)]*)\)", text):
+        types = re.findall(r"(?:^|,)\s*(?:this\s+)?([\w.]+)(?:<[^>]*>)?\s+\w+", constructor["parameters"])
+        if constructor["name"] in classes and any(re.fullmatch(r"I[A-Z]\w*|\w+Context", name) and name not in COLLECTION_INTERFACES
+                                                  for name in types):
+            return True
+    return False
+
+
+def direct_throws(lines, added):
+    # CODE_STYLE.md, «Методы»: класс с зависимостями из контейнера бросает исключения через IExceptionProvider.
+    if not receives_dependencies(lines):
+        return
+    for number in sorted(added):
+        if number <= len(lines) and DIRECT_THROW.search(lines[number - 1]):
+            yield number, ("исключение напрямую в классе с зависимостями: бросай через IExceptionProvider, "
+                           "нужного вида в провайдере нет — добавь его туда")
+
+
+def direct_throw(cwd):
+    # Напрямую бросают там, куда контейнер не доходит: конфиги, статические расширения, данные, редактор, тесты,
+    # и в проекте без провайдера.
+    if not run(["git", "grep", "-l", "interface IExceptionProvider", "--", "*.cs"], cwd).strip():
+        return []
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).split():
+        if not path.endswith(".cs") or any(part in f"/{path}" for part in CODE_EXCLUDES + ("/Editor/",)):
+            continue
+        lines = run(["git", "show", f":{path}"], cwd).split("\n")
+        found.extend(f"{path}:{number}: {message}" for number, message in direct_throws(lines, added_lines(cwd, path)))
+    return found
+
+
 def duplicate_save_stage(cwd):
     # Общая фаза сохранения одна; тестовая композиция не считается регистрацией runtime.
     paths = run(["git", "grep", "--cached", "-l", "SaveProgressOnRequestSystem", "--", "*.cs",
@@ -1595,7 +1640,7 @@ SIGNATURE_HEAD = re.compile(r"(?!(?:return|await|throw|new|yield)\b)(?:[\w.<>\[\
 def needless_wrap(lines, added):
     # CODE_STYLE.md, «Форматирование» и «Методы»: условие, вызов и присваивание, которые с отступом помещаются в направляющую
     # 120 символов, пишутся одной строкой; до 140 одной строкой можно. bool-переменная, которая только переносит перенесённый
-    # вызов в следующий if, не заводится, если условие с вызовом помещается в 140.
+    # вызов в следующий if, не заводится: условие с вызовом помещается в 140 — вызов идёт в условие, длиннее — вызов сокращают.
     text = re.sub(r'(?P<raw>"{3,})[\s\S]*?(?P=raw)|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/',
                   lambda match: re.sub(r"[^\n]", "#" if match.group().startswith("/") or "\n" in match.group() else "x", match.group()), "\n".join(lines))
 
@@ -1659,9 +1704,14 @@ def needless_wrap(lines, added):
                 or match["negation"] and re.search(r"&&|\|\||[=!<>]=|[<>?]|\bis\b|\bas\b", top)):
             continue
         length = prefix(match.start("head")) + len(f"if ({match['negation']}{joined(match.start('value'), match.end('value'))})")
-        if length <= WRAP_WIDTH and added.intersection(range(line_of(match.start()), line_of(match.end()) + 1)):
+        if not added.intersection(range(line_of(match.start()), line_of(match.end()) + 1)):
+            continue
+        if length <= WRAP_WIDTH:
             yield line_of(match.start()), (f"{match['name']} только переносит перенесённый вызов в if: пиши вызов в условии, одной "
                                            f"строкой {length} символов, допуск {WRAP_WIDTH}")
+        elif re.fullmatch(r"\s*(?:await\s+)?[\w.?]+(?:<[\w<>,.? ]*>)?\s*\(\s*\)\s*", top):
+            yield line_of(match.start()), (f"{match['name']} только переносит перенесённый вызов в if, а хвост вызова висит перед "
+                                           f"блоком: сократи вызов, чтобы условие с ним уместилось в {WRAP_WIDTH} (сейчас {length})")
 
 
 CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, request_before_save,
@@ -1837,7 +1887,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -2676,7 +2726,36 @@ def self_test():
     assert any("hasReroll" in message for _, message in needless_wrap(relay, touched(relay))), "A bool relayed to the next if goes into the condition"
     used_twice = relay + ["                    Log(hasReroll);"]
     assert not any("hasReroll" in message for _, message in needless_wrap(used_twice, touched(used_twice))), "A bool read again is a name"
+    long_relay = ["                bool magnetStillHits = TryPlanMagnetMove(request.UseMagnetRequest, coinUnlock.MaxUnlockedCoinNumber,",
+                  "                    out GameEntity target, out List<GameEntity> movingCoins);", "                if (!magnetStillHits)",
+                  "                    continue;"]
+    assert any("сократи вызов" in message for _, message in needless_wrap(long_relay, touched(long_relay))), "A relayed call over 140 is shortened"
+    predicate = ["                bool sameRequest = request.isEnabled && request.creationIndex == creationIndex && request.hasBoosterMascotPlaying &&",
+                 "                    request.BoosterMascotPlaying == BoosterType.Magnet;", "                if (sameRequest)", "                    continue;"]
+    assert not list(needless_wrap(predicate, touched(predicate))), "A wrapped predicate over 140 is not a relayed call"
     print("needless-wrap self-test ok")
+
+    injected = ["public class BoosterMascotDialogue : DialogueBase", "{", "    [Inject]", "    private void Construct(ILogger logger) { }", "",
+                "    private VideoClip VideoOf(BoosterType boosterType) =>", "        boosterType switch",
+                "        {", "            _ => throw new ArgumentOutOfRangeException(nameof(boosterType), boosterType, null)", "        };", "}"]
+    assert [number for number, _ in direct_throws(injected, touched(injected))] == [9], "A class with [Inject] throws through the provider"
+    assert not list(direct_throws(injected, {1, 2})), "Untouched throws stay"
+    system = ["public class MergeCoinsSystem : IExecuteSystem", "{", "    public MergeCoinsSystem(GameContext game, IAudioService audioService) { }",
+              "    private void Fail() =>", "        throw new InvalidOperationException(\"Coin unlock progress was not initialized.\");", "}"]
+    assert [number for number, _ in direct_throws(system, touched(system))] == [5], "A system with services throws through the provider"
+    no_container = [
+        ["public static class BoosterInventoryExtensions", "{", "    public static void Spend(this MetaEntity storage, IAudioService audio) =>",
+         "        throw new ArgumentOutOfRangeException(nameof(storage));", "}"],
+        ["public class BoostersConfig : ScriptableObject", "{", "    public BoosterData GetBooster(BoosterType booster) =>",
+         "        throw new InvalidOperationException($\"Booster data for {booster} was not found.\");", "}"],
+        ["public class SlotSnapshot", "{", "    public SlotSnapshot(IReadOnlyList<int> coins) =>",
+         "        throw new ArgumentException(\"At least one coin is required.\", nameof(coins));", "}"],
+        ["public class LoadingService", "{", "    [Inject]", "    private void Construct(ILogger logger) { }",
+         "    private void Cancel() =>", "        throw new OperationCanceledException();", "}"],
+    ]
+    for sample in no_container:
+        assert not list(direct_throws(sample, touched(sample))), sample[0]
+    print("direct-throw self-test ok")
 
     wrapper = ["public class LobbyEnterState", "{", "    public void Enter()", "    {", "        InitializeAudio();", "    }", "",
                "    private void InitializeAudio()", "    {", "        _audioService.PreloadLobbySounds();", "    }", "}"]
