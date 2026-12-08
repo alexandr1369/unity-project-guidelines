@@ -663,6 +663,24 @@ def duration_fraction(lines, added, path=""):
             yield number, "доля длительности литералом: у шага анимации своё сериализованное поле"
 
 
+TWEEN_TIMER = re.compile(r"\bDelayedCall\s*\(|\bSetDelay\s*\(|\bDOTween\s*\.\s*Sequence\s*\(|^\s*\.\s*Sequence\s*\(")
+TWEEN_SERVICE = re.compile(r"\bclass\s+\w+\s*:[^{]*\bI\w*Tween(?:Service|Provider)\b")
+
+
+def tween_timer(lines, added, path=""):
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: задержка — AppendInterval и AppendCallback в цепочке IDoTweenService.
+    # Таймер DOTween мимо сервиса живёт отдельно от цепочек объекта, и CleanUp владельца о нём не знает.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines))
+    if TWEEN_SERVICE.search(source):
+        return
+    source = source.split("\n")
+    for number in sorted(added):
+        if number <= len(source) and TWEEN_TIMER.search(source[number - 1]):
+            yield number, "таймер DOTween мимо сервиса: задержка — AppendInterval и AppendCallback в цепочке IDoTweenService.CreateSequence"
+
+
 def emit_method_name(lines, added, path=""):
     # OPTIONAL_ENTITAS.md, «Канон именования»: Emit — глагол только в имени системы. Метод, который создаёт сущность,
     # называется Create<Компонент> по компоненту, который она получает.
@@ -1834,7 +1852,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
-               purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name)
+               purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3037,6 +3055,22 @@ def self_test():
     flagged = [number for number, _ in emit_method_name(emits, set(range(1, len(emits) + 1)), animator_path)]
     assert flagged == [1, 2], flagged
     print("duration-fraction and emit-method self-test ok")
+    timers = ["DOVirtual.DelayedCall(FrameHideDelay, HideFrame);",
+              ".SetDelay(TitleRevealDelay)",
+              "return DOTween.Sequence()",
+              "    .Sequence()",
+              "DOVirtual",
+              "    .DelayedCall(delay, Restore);",
+              "_doTweenService.CreateSequence(ref _sequence)",
+              ".AppendInterval(FrameHideDelay)",
+              "string text = \"DOVirtual.DelayedCall(1f)\";",
+              ".Append(DOVirtual.Float(0f, duration, duration, UpdateTitleReveal))"]
+    flagged = [number for number, _ in tween_timer(timers, set(range(1, len(timers) + 1)), animator_path)]
+    assert flagged == [1, 2, 3, 4, 6], flagged
+    service = ["public class DoTweenService : IDoTweenService", "    sequence = DOTween.Sequence();"]
+    assert not list(tween_timer(service, {2}, "src/game/Assets/Code/Gameplay/DoTween/DoTweenService.cs")), "service stays out"
+    assert not list(tween_timer(timers, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
+    print("tween-timer self-test ok")
 
     creators = """private static void CreateMoveAction(int fromSlotId, int ticket)
 {
