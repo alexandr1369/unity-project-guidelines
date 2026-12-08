@@ -668,7 +668,7 @@ TWEEN_SERVICE = re.compile(r"\bclass\s+\w+\s*:[^{]*\bI\w*Tween(?:Service|Provide
 
 
 def tween_timer(lines, added, path=""):
-    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: задержка — AppendInterval и AppendCallback в цепочке IDoTweenService.
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: задержка — AppendInterval и OnComplete в цепочке IDoTweenService.
     # Таймер DOTween мимо сервиса живёт отдельно от цепочек объекта, и CleanUp владельца о нём не знает.
     if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
         return
@@ -678,7 +678,59 @@ def tween_timer(lines, added, path=""):
     source = source.split("\n")
     for number in sorted(added):
         if number <= len(source) and TWEEN_TIMER.search(source[number - 1]):
-            yield number, "таймер DOTween мимо сервиса: задержка — AppendInterval и AppendCallback в цепочке IDoTweenService.CreateSequence"
+            yield number, "таймер DOTween мимо сервиса: задержка — AppendInterval и OnComplete в цепочке IDoTweenService.CreateSequence"
+
+
+TWEEN_CALLBACK = re.compile(r"^[ \t]*\.\s*AppendCallback\s*\(", re.M)
+TWEEN_ON_COMPLETE = re.compile(r"\.\s*OnComplete\s*\(")
+
+
+def chain_statement(text, position):
+    # Начало инструкции цепочки: ближайшие ; { } на её уровне; блоки лямбд внутри цепочки пропускаются.
+    parens = braces = 0
+    index = position - 1
+    while index >= 0:
+        char = text[index]
+        parens += {")": 1, "(": -1}.get(char, 0)
+        if char == "}":
+            braces += 1
+        elif char == "{" and braces:
+            braces -= 1
+        elif char in "{;" and not parens and not braces:
+            break
+        index -= 1
+    return text[index + 1:position]
+
+
+def tween_final_callback(lines, added, path=""):
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: действие, которым цепочка кончается, — OnComplete.
+    # Последний AppendCallback делит одно завершение на два места; цепочку, которую метод возвращает для продолжения, не трогаем.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines))
+    for match in TWEEN_CALLBACK.finditer(source):
+        number = source.count("\n", 0, match.start()) + 1
+        if number not in added:
+            continue
+        rest = source[closing(source, match.end() - 1) + 1:].lstrip()
+        if not rest.startswith(";") and not TWEEN_ON_COMPLETE.match(rest):
+            continue
+        if not re.match(r"\s*return\b", chain_statement(source, match.start())):
+            yield number, "последний AppendCallback цепочки: действие в конце — OnComplete, AppendCallback — для шага, после которого цепочка продолжается"
+
+
+INDEXED_CALL = re.compile(r"\w\[[^\[\]\n]*\b[a-z_]\w*\s*\.\s*\w[^\[\]\n]*\]\s*\.\s*[A-Za-z_]\w*\s*\(")
+
+
+def indexed_element_call(lines, added, path=""):
+    # CODE_STYLE.md, «Методы»: элемент, на котором вызывается метод, при индексе из другого объекта — локальная переменная.
+    # board.BoardSlots[slot.SlotIndex].ShowMergeFrame() заставляет разбирать коллекцию, индекс и действие одной строкой.
+    if "Assets/Code/" not in path or "/Plugins/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and INDEXED_CALL.search(source[number - 1]):
+            yield number, "метод на элементе по индексу из другого объекта: возьми элемент в локальную переменную, затем вызови метод"
 
 
 def emit_method_name(lines, added, path=""):
@@ -1878,7 +1930,8 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
-               purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer)
+               purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
+               tween_final_callback, indexed_element_call)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3136,6 +3189,46 @@ def self_test():
     assert not list(tween_timer(service, {2}, "src/game/Assets/Code/Gameplay/DoTween/DoTweenService.cs")), "service stays out"
     assert not list(tween_timer(timers, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
     print("tween-timer self-test ok")
+    chains = ["_doTweenService.CreateSequence(ref _sequence)",
+              "    .AppendInterval(FrameHideDelay)",
+              "    .AppendCallback(PlayHideFrame);",
+              "_doTweenService.CreateSequence(ref _sequence)",
+              "    .Append(move)",
+              "    .AppendCallback(() => PlayDeselectSound(hasSound))",
+              "    .OnComplete(Finish);",
+              "_doTweenService.CreateSequence(ref _sequence)",
+              "    .AppendInterval(delay)",
+              "    .AppendCallback(() => PlayMoveSound(order, hasSound))",
+              "    .Append(move);",
+              "return _doTweenService.CreateSequence()",
+              "    .AppendCallback(() =>",
+              "    {",
+              "        Show();",
+              "    })",
+              "    .AppendInterval(delay)",
+              "    .AppendCallback(Land);",
+              "_doTweenService.CreateSequence()",
+              "    .AppendInterval(source.clip.length)",
+              "    .AppendCallback(() =>",
+              "    {",
+              "        Remove(source);",
+              "    });",
+              "_confettiSequence.AppendCallback(Blast);",
+              "string text = \".AppendCallback(X);\";"]
+    flagged = [number for number, _ in tween_final_callback(chains, set(range(1, len(chains) + 1)), animator_path)]
+    assert flagged == [3, 6, 21], flagged
+    assert not list(tween_final_callback(chains, {3}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
+    indexed = ["board.BoardSlots[slot.SlotIndex].ShowMergeFrame();",
+               "BoardSlot boardSlot = board.BoardSlots[slot.SlotIndex];",
+               "boardSlot.ShowMergeFrame();",
+               "spawnPoints[slotIndex] = SlotAuthorings[slotIndex].Cells.ToArray();",
+               "return board.BoardSlots[slot.SlotIndex].transform.position;",
+               "string text = \"a[b.c].D()\";",
+               "_items[request.Index] .Hide();",
+               "obstaclesConfig.IntroLevels[ObstacleType.Stone].Should().Be(17);"]
+    flagged = [number for number, _ in indexed_element_call(indexed, set(range(1, len(indexed) + 1)), animator_path)]
+    assert flagged == [1, 7], flagged
+    print("tween-final-callback and indexed-element-call self-test ok")
 
     creators = """private static void CreateMoveAction(int fromSlotId, int ticket)
 {
