@@ -195,6 +195,31 @@ def jump_spacing(lines, added):
             yield index + 1, f"перед {jump.group(1)} нужна пустая строка: в блоке больше двух строк"
 
 
+CONTROL_HEADER = re.compile(r"[ \t]*(?:if|while|for|foreach|switch)[ \t]*\((?P<header>.*)$")
+ASSIGNED_NAME = re.compile(r"[ \t]*(?:[\w.]+(?:<[^;=()]*>)?\??(?:\[,*\])*[ \t]+)?(?P<name>[A-Za-z_][\w.]*)[ \t]*(?:[-+*/%&|^]|\?\?)?=(?![=>])"
+                           r"|[ \t]*(?:\+\+|--)(?P<prefix>[A-Za-z_][\w.]*)[ \t]*;|[ \t]*(?P<postfix>[A-Za-z_][\w.]*)(?:\+\+|--)[ \t]*;")
+
+
+def header_after_assignment(lines, added):
+    # CODE_STYLE.md, «Методы»: две строки, где вторая работает с результатом первой, — одна мысль. Ловится частый случай:
+    # заголовок if, цикла или switch сразу читает значение, которое объявила или присвоила предыдущая инструкция, а между ними
+    # пустая строка. Присваивание внутри тела без скобок предыдущей инструкцией не считается.
+    text = blank_literals("\n".join(lines)).split("\n")
+    for index in range(2, len(text)):
+        head = CONTROL_HEADER.match(text[index])
+        if not head or text[index - 1].strip() or not text[index - 2].rstrip().endswith(";"):
+            continue
+        start = index - 2
+        while (start > 0 and text[start - 1].strip() and not text[start - 1].strip().startswith("//")
+               and not text[start - 1].rstrip().endswith((";", "{", "}"))):
+            start -= 1
+        assigned = ASSIGNED_NAME.match(text[start])
+        name = assigned and (assigned["name"] or assigned["prefix"] or assigned["postfix"])
+        if (not name or not added.intersection(range(start + 1, index + 2))
+                or not re.search(rf"(?<![\w.]){re.escape(name)}(?!\w)", head["header"])):
+            continue
+        yield index + 1, f"заголовок сразу читает {name} из предыдущей инструкции: поставь его вплотную, без пустой строки"
+
 def config_extension(lines, added):
     # OPTIONAL_ENTITAS.md: extension не заводят на конфиг и данные; чтение/миграция корневого ProgressData — исключение ARCHITECTURE_GUIDELINES.md.
     for number in sorted(added):
@@ -1806,7 +1831,8 @@ def needless_wrap(lines, added):
 CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, request_before_save,
           single_return_getter, awake_method, inline_member_condition, inserted_in_list, component_value_initializer, component_record,
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
-          ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard)
+          ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
+          header_after_assignment)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name)
 
@@ -3082,6 +3108,22 @@ public void Execute()
               "if (obstacle == ObstacleType.HiddenColor && ContinuesHiddenGroup(coin))", "    continue;"]
     assert not list(split_guard(stages, set(range(1, 9)))), "Guards without a shared operand are separate stages"
     print("split-guard self-test ok")
+
+    countdown = ["_remainingCoinsChanges--;", "", "if (_remainingCoinsChanges > 0)", "    return;"]
+    assert [number for number, _ in header_after_assignment(countdown, {1, 2, 3})] == [3], "A decrement read by the next header is one thought"
+    assert not list(header_after_assignment(countdown[:1] + countdown[2:], {1, 2})), "Header right after the assignment stays"
+    assert not list(header_after_assignment(countdown, set())), "Untouched lines stay"
+    assert not list(header_after_assignment(["gameObject.SetActive(true);", "", "if (_remainingCoinsChanges == 0)"], {1, 2, 3})), \
+        "Header that does not read the previous result keeps the blank line"
+    raycast = ["int hitCount = Physics2D.Raycast(", "    worldPosition, direction, filter, Hits);", "", "for (int i = 0; i < hitCount; i++)"]
+    assert [number for number, _ in header_after_assignment(raycast, {1})] == [4], "A wrapped declaration is one statement"
+    assert [number for number, _ in header_after_assignment(["List<GameEntity> coins = CoinsOf(tray);", "", "foreach (GameEntity coin in coins)"],
+                                                            {1})] == [3], "Generic declaration read by foreach"
+    assert not list(header_after_assignment(["foreach (GameEntity coin in coins)", "    total += coin.Value;", "", "if (total > 0)"],
+                                            {1, 2, 3, 4})), "Assignment inside a braceless body is not the previous statement"
+    assert not list(header_after_assignment(["coin.isMerged = true;", "", "if (merged)"], {1, 2, 3})), "Different names are different thoughts"
+    assert not list(header_after_assignment(["bool same = a == b;", "", "if (other.same)"], {1, 2, 3})), "A member of another object is another value"
+    print("header-after-assignment self-test ok")
 
     texts = ['RemainingCoinsText.text = string.Format(REMAINING_COINS_FORMAT, count);', 'ProgressText.text = $"{percent}%";',
              'CountText.text = $"{count}";', 'RemainingCoinsText.text = string.Format(RemainingCoinsFormat, count);',
