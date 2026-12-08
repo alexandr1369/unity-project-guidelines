@@ -1459,6 +1459,32 @@ def audio_preload(cwd):
     return found
 
 
+def audio_prewarm(cwd):
+    # ARCHITECTURE_GUIDELINES.md, «Границы зависимостей»: данные клипа из конфига грузит аудиосервис в Preload…Sounds
+    # этапа, на котором звук играет. Без прогрева клип загрузится при первом воспроизведении, прямо во время игры.
+    found = []
+    prewarm_sources = None
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR", "-z"], cwd).split("\0"):
+        if not path.endswith(".cs") or "Assets/" not in path or "/Plugins/" in path or "/Editor/" in path:
+            continue
+        lines = run(["git", "show", f":{path}"], cwd).split("\n")
+        if not any(re.search(r":\s*ScriptableObject\b", line) for line in lines):
+            continue
+        added = added_lines(cwd, path)
+        for number, line in enumerate(lines, 1):
+            match = re.match(r"\s*public (?:AudioClip|List<AudioClip>|AudioClip\[\]) (\w+);", line)
+            if number not in added or not match:
+                continue
+            if prewarm_sources is None:
+                files = run(["git", "grep", "--cached", "-l", "-z", "LoadAudioData", "--", "*.cs"], cwd).split("\0")
+                prewarm_sources = [run(["git", "show", f":{file}"], cwd) for file in files if file]
+            clip = match.group(1)
+            if not any(re.search(rf"\b{clip}\.LoadAudioData\(\)|\bin {clip}\)", source) for source in prewarm_sources):
+                found.append(f"{path}:{number}: клип {clip} не прогревается: добавь его LoadAudioData в Preload…Sounds аудиосервиса "
+                             f"того этапа, где он звучит, иначе он загрузится при первом воспроизведении")
+    return found
+
+
 def editor_root_tag(cwd):
     # SCENE_COMPOSITION.md, «Владельцы объектов сцены»: редакторский корень [EditorTools] с макетами и помощниками
     # редактора помечен тегом EditorOnly. Выключенный объект попадает в сборку и грузит вместе со сценой всё,
@@ -2020,7 +2046,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + editor_root_tag(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + editor_root_tag(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -2786,6 +2812,45 @@ def self_test():
         git("add", "--", voice)
         assert not audio_preload(cwd), "Untouched preload lines are not checked"
     print("audio-preload self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(path, source):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            git("add", "--", path)
+
+        def clips_config(*clips):
+            fields = "".join(f"        public AudioClip {clip};\n" for clip in clips)
+            return ("using System.Collections.Generic;\nusing UnityEngine;\n\nnamespace Code.Gameplay.Audio.Config\n{\n"
+                    "    public class AudioClipsConfig : ScriptableObject\n    {\n"
+                    f"        public List<AudioClip> FlyInClips;\n{fields}    }}\n}}\n")
+
+        def audio_service(*clips):
+            calls = "".join(f"            {clip}.LoadAudioData();\n" for clip in clips)
+            return ("namespace Code.Gameplay.Audio.Service\n{\n    public class AudioService\n    {\n"
+                    "        public void PreloadLobbySounds()\n        {\n"
+                    "            foreach (AudioClip clip in FlyInClips)\n                clip.LoadAudioData();\n\n"
+                    f"{calls}        }}\n    }}\n}}\n")
+
+        config = "src/game/Assets/Code/Gameplay/Audio/Config/AudioClipsConfig.cs"
+        service = "src/game/Assets/Code/Gameplay/Audio/Service/AudioService.cs"
+        git("init", "-q")
+        stage(config, clips_config("HitClip", "MergeClip"))
+        stage(service, audio_service("HitClip"))
+        stage("src/game/Assets/Plugins/Curtain/Editor/CurtainDefinition.cs",
+              "public class CurtainDefinition : ScriptableObject\n{\n    public AudioClip ClickSound;\n}\n")
+        assert [problem.split(":")[1] for problem in audio_prewarm(cwd)] == ["10"], "Only the config clip without prewarm is caught"
+        stage(service, audio_service("HitClip", "MergeClip"))
+        assert not audio_prewarm(cwd), "Clips prewarmed by name or in a loop pass"
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+            "commit", "-qm", "Fixture")
+        stage(service, audio_service("HitClip"))
+        assert not audio_prewarm(cwd), "Untouched clip fields are not checked"
+    print("audio-prewarm self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
