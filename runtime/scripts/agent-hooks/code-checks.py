@@ -254,14 +254,15 @@ def component_value_initializer(lines, added):
 
 
 def component_transform(lines, added):
-    # OPTIONAL_ENTITAS.md, «Граница с MonoBehaviour»: точку prefab, от которой системе нужна позиция, registrar кладёт Vector3,
-    # а если точка едет с сущностью — смещением от WorldPosition. Transform остаётся только у собственного view сущности.
+    # OPTIONAL_ENTITAS.md, «Граница с MonoBehaviour»: Transform в компоненте — точка, которая едет с view сущности (имя …Point,
+    # …Points), или собственный view сущности. Неподвижную точку registrar кладёт Vector3.
     for number in sorted(added):
         if number > len(lines):
             continue
         match = re.search(r"class (\w+)\s*:\s*I\w*Component\s*\{\s*public\s+(?:UnityEngine\.)?Transform\b", lines[number - 1])
-        if match and match.group(1) not in ("TransformRef", "TransformComponent"):
-            yield number, f"{match.group(1)} хранит Transform: позицию точки registrar кладёт Vector3, смещением от WorldPosition, если точка едет с сущностью"
+        name = re.sub(r"Component$", "", match.group(1)) if match else ""
+        if match and name not in ("TransformRef", "Transform") and not re.search(r"Points?$", name):
+            yield number, f"{match.group(1)} хранит Transform: компонент точки, которая едет с view, называется …Point, а неподвижную точку registrar кладёт Vector3"
 
 
 CONTEXTS = ("Game", "Meta", "Input")
@@ -3341,8 +3342,10 @@ public void Execute()
                   "[Game] public class SlotCellSpawnPointsComponent : IComponent { public UnityEngine.Transform[] Value; }",
                   "[Game] public class BoardDealButtonOffset : IComponent { public Vector3 Value; }",
                   "[Game] public class TransformRef : IComponent { public Transform Value; }",
-                  "[Game] public class BoardCoinShadowComponent : IComponent { public BoardCoinShadow Value; }"]
-    assert [number for number, _ in component_transform(transforms, set(range(1, 6)))] == [1, 2], "Point Transforms go to Vector3"
+                  "[Game] public class BoardCoinShadowComponent : IComponent { public BoardCoinShadow Value; }",
+                  "[Game] public class BoardDealButtonPoint : IComponent { public Transform Value; }",
+                  "[Game] public class TransformComponent : IComponent { public Transform Value; }"]
+    assert [number for number, _ in component_transform(transforms, set(range(1, 8)))] == [1], "A Transform component names a point or the entity's own view"
     print("component-transform self-test ok")
 
 
