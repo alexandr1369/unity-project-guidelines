@@ -1549,6 +1549,45 @@ def audio_prewarm(cwd):
     return found
 
 
+def video_frame_size(data):
+    # Наибольший кадр дорожек ролика по заголовкам moov → trak → tkhd: ширина и высота — числа 16.16 в конце tkhd.
+    def boxes(start, end):
+        while start + 8 <= end:
+            size, kind, header = int.from_bytes(data[start:start + 4], "big"), data[start + 4:start + 8], 8
+            if size == 1:
+                size, header = int.from_bytes(data[start + 8:start + 16], "big"), 16
+            elif size == 0:
+                size = end - start
+            if size < header:
+                return
+            yield kind, start + header, start + size
+            start += size
+
+    width = height = 0
+    for movie in (box for box in boxes(0, len(data)) if box[0] == b"moov"):
+        for track in (box for box in boxes(movie[1], movie[2]) if box[0] == b"trak"):
+            for kind, start, _ in boxes(track[1], track[2]):
+                if kind == b"tkhd":
+                    offset = start + (88 if data[start:start + 1] == b"\x01" else 76)
+                    width = max(width, int.from_bytes(data[offset:offset + 4], "big") >> 16)
+                    height = max(height, int.from_bytes(data[offset + 4:offset + 8], "big") >> 16)
+    return width, height
+
+
+def video_size(cwd):
+    # MOBILE_RENDERING.md, «Видео»: кадр ролика для VideoPlayer не больше 1920×1088. Шире аппаратный декодер слабого
+    # Android-устройства ролик не открывает, и окно остаётся без него, хотя в редакторе и на флагмане всё видно.
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR", "-z"], cwd).split("\0"):
+        if not path.lower().endswith((".mp4", ".m4v", ".mov")) or "Assets/" not in path:
+            continue
+        width, height = video_frame_size(subprocess.run(["git", "show", f":{path}"], cwd=cwd, capture_output=True).stdout)
+        if width > 1920 or height > 1088:
+            found.append(f"{path}: кадр {width}x{height} больше 1920x1088: слабые Android-устройства такой ролик не откроют, "
+                         f"уменьши кадр")
+    return found
+
+
 def editor_root_tag(cwd):
     # SCENE_COMPOSITION.md, «Владельцы объектов сцены»: редакторский корень [EditorTools] с макетами и помощниками
     # редактора помечен тегом EditorOnly. Выключенный объект попадает в сборку и грузит вместе со сценой всё,
@@ -2111,7 +2150,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + editor_root_tag(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3347,6 +3386,20 @@ public void Execute()
                   "[Game] public class TransformComponent : IComponent { public Transform Value; }"]
     assert [number for number, _ in component_transform(transforms, set(range(1, 8)))] == [1], "A Transform component names a point or the entity's own view"
     print("component-transform self-test ok")
+
+    def box(kind, payload):
+        return (8 + len(payload)).to_bytes(4, "big") + kind + payload
+
+    def track_header(width, height, version=0):
+        return box(b"tkhd", bytes([version]) + bytes(3) + bytes(32 if version else 20) + bytes(52)
+                   + (width << 16).to_bytes(4, "big") + (height << 16).to_bytes(4, "big"))
+
+    movie = box(b"mdat", b"tkhd" + bytes(96)) + box(b"moov", box(b"trak", track_header(2304, 864)) + box(b"trak", track_header(0, 0)))
+    assert video_frame_size(movie) == (2304, 864), "The largest track header is the frame, tkhd bytes inside mdat are not a header"
+    assert video_frame_size(box(b"moov", box(b"trak", track_header(1920, 720, version=1)))) == (1920, 720), "Version 1 header"
+    assert video_frame_size(b"version https://git-lfs.github.com/spec/v1") == (0, 0), "A file without boxes has no frame"
+    assert video_frame_size(box(b"moov", box(b"trak", b"\0\0\0\x08tkhd"))) == (0, 0), "A cut track header reads as no frame"
+    print("video-size self-test ok")
 
 
 if __name__ == "__main__":
