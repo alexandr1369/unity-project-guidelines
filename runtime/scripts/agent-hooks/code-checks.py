@@ -253,6 +253,17 @@ def component_value_initializer(lines, added):
             yield number, "у поля Value компонента инициализатор: убери, значение приходит через Add/Replace"
 
 
+def component_transform(lines, added):
+    # OPTIONAL_ENTITAS.md, «Граница с MonoBehaviour»: точку prefab, от которой системе нужна позиция, registrar кладёт Vector3,
+    # а если точка едет с сущностью — смещением от WorldPosition. Transform остаётся только у собственного view сущности.
+    for number in sorted(added):
+        if number > len(lines):
+            continue
+        match = re.search(r"class (\w+)\s*:\s*I\w*Component\s*\{\s*public\s+(?:UnityEngine\.)?Transform\b", lines[number - 1])
+        if match and match.group(1) not in ("TransformRef", "TransformComponent"):
+            yield number, f"{match.group(1)} хранит Transform: позицию точки registrar кладёт Vector3, смещением от WorldPosition, если точка едет с сущностью"
+
+
 CONTEXTS = ("Game", "Meta", "Input")
 COMPONENT_CONTEXTS = re.compile(r"^\s*(?P<attributes>(?:\[[^\]]*\]\s*)+)(?:public\s+)?(?:sealed\s+)?class\s+(?P<name>\w+)\s*:\s*[^{]*\bI\w*Component\b")
 
@@ -1928,7 +1939,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           single_return_getter, awake_method, inline_member_condition, inserted_in_list, component_value_initializer, component_record,
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
-          header_after_assignment)
+          header_after_assignment, component_transform)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, indexed_element_call)
@@ -3326,6 +3337,13 @@ public void Execute()
     assert not list(text_template(texts, {1, 2}, "Assets/Code/Tests/PlayMode/LevelTests.cs")), "Tests are not player text"
     assert not list(text_template(texts, {2}, "Assets/ResourcesRaw/Epic Toon FX/Demo/Scripts/Projectile.cs")), "Imported assets are not project code"
     print("text-template self-test ok")
+    transforms = ["[Game] public class BoardDealButton : IComponent { public Transform Value; }",
+                  "[Game] public class SlotCellSpawnPointsComponent : IComponent { public UnityEngine.Transform[] Value; }",
+                  "[Game] public class BoardDealButtonOffset : IComponent { public Vector3 Value; }",
+                  "[Game] public class TransformRef : IComponent { public Transform Value; }",
+                  "[Game] public class BoardCoinShadowComponent : IComponent { public BoardCoinShadow Value; }"]
+    assert [number for number, _ in component_transform(transforms, set(range(1, 6)))] == [1, 2], "Point Transforms go to Vector3"
+    print("component-transform self-test ok")
 
 
 if __name__ == "__main__":
