@@ -1440,6 +1440,7 @@ def enum_owner_folder(cwd):
 
 
 TYPE_DECLARATION = re.compile(r"\b(class|struct|enum|interface|record)\s+([A-Z]\w*)")
+TYPE_BASES = re.compile(r"\b(?:class|struct|record)\s+([A-Z]\w*)[^:{;]*:([^{]+)")
 NAME_WORDS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+")
 TYPED_NAME = re.compile(r"(?<![\w.<\[])(?P<type>[A-Z]\w*)\??\s+(?P<name>@?_?[A-Za-z]\w*)\s*(?==>|[=;,){:]|\bin\b)")
 
@@ -1452,18 +1453,21 @@ def type_head(name, kind):
 def type_head_word(cwd):
     # CODE_STYLE.md, «Поля и свойства»: имя хранит главное слово своего типа — последнее слово его имени, сокращают только
     # уточнения перед ним: ShopPurchaseData purchaseData, IStaticDataService staticDataService. Сущности и контексты ECS
-    # называются по виду, поле компонента — Value, у абстрактной базы главное слово стоит перед Base.
+    # называются по виду, поле компонента — Value, у абстрактной базы главное слово стоит перед Base. Главное слово можно
+    # взять и у интерфейса проекта, который тип реализует: EntityBehaviour : IEntityView — view, viewPrefab.
     staged = [path for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR"], cwd).splitlines()
               if path.endswith(".cs") and "Assets/Code/" in path and "/Generated/" not in path and "/Plugins/" not in path]
     if not staged:
         return []
 
-    types = {}
+    types, bases = {}, {}
     for line in run(["git", "grep", "--cached", "-h", "-E", r"(class|struct|enum|interface|record) [A-Z]", "--",
                      "*Assets/Code/*.cs", ":!*/Generated/*", ":!*/Plugins/*"], cwd).splitlines():
         for kind, name in TYPE_DECLARATION.findall(blank_literals(line)):
             if not name.endswith(("Entity", "Context")):
                 types.setdefault(name, kind)
+        for name, base_list in TYPE_BASES.findall(blank_literals(line)):
+            bases.setdefault(name, re.findall(r"\bI[A-Z]\w*", base_list))
     found = []
     for path in staged:
         added = added_lines(cwd, path)
@@ -1477,7 +1481,9 @@ def type_head_word(cwd):
                     continue
 
                 head = type_head(type_name, types[type_name])
-                if head.lower() not in (word.lower() for word in NAME_WORDS.findall(name.lstrip("_@"))):
+                role_heads = [type_head(role, "interface") for role in bases.get(type_name, []) if types.get(role) == "interface"]
+                words = [word.lower() for word in NAME_WORDS.findall(name.lstrip("_@"))]
+                if not any(head_word.lower() in words for head_word in [head] + role_heads):
                     found.append(f"{path}:{number}: имя {name} теряет главное слово типа {type_name} — {head}: сокращай "
                                  f"уточнения перед ним, а {head} оставь, иначе не видно, что это за объект (ShopPurchaseData purchaseData)")
     return found
@@ -2792,6 +2798,7 @@ def self_test():
         git("init", "-q")
         stage(shop + "ShopPurchaseData.cs", "public class ShopPurchaseData { }\npublic enum BoosterType { Broom = 0 }\n")
         stage(shop + "IStaticDataService.cs", "public interface IStaticDataService { }\npublic abstract class DialogueBase { }\n")
+        stage(shop + "EntityBehaviour.cs", "public interface IEntityView { }\npublic class EntityBehaviour : MonoBehaviour, IEntityView { }\n")
         stage(shop + "ShopComponents.cs", "public class ShopProductPurchasedRequest : IComponent { public ShopPurchaseData Value; }\n")
         stage("src/game/Assets/Code/Generated/Meta/MetaEntity.cs", "public partial class MetaEntity { }\n")
         stage(shop + "Systems/CollectShopProductSystem.cs", "\n".join([
@@ -2802,6 +2809,9 @@ def self_test():
             "    {",
             "        ShopPurchaseData purchase = storage.ShopProductPurchasedRequest;",
             "        ShopPurchaseData purchaseData = storage.ShopProductPurchasedRequest;",
+            "        EntityBehaviour view = null;",
+            "        EntityBehaviour viewPrefab = null;",
+            "        EntityBehaviour prefab = null;",
             "        string text = \"ShopPurchaseData product = \";",
             "        foreach ((BoosterType boosterType, int count) in Boosters) { }",
             "    }",
@@ -2809,7 +2819,7 @@ def self_test():
             ""]))
         problems = type_head_word(cwd)
         flagged = sorted(problem.split(": имя ")[1].split()[0] for problem in problems)
-        assert flagged == ["booster", "purchase", "staticData"], problems
+        assert flagged == ["booster", "prefab", "purchase", "staticData"], problems
     print("type-head-word self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
