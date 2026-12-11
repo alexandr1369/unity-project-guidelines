@@ -693,6 +693,21 @@ def tween_timer(lines, added, path=""):
             yield number, "таймер DOTween мимо сервиса: задержка — AppendInterval и OnComplete в цепочке IDoTweenService.CreateSequence"
 
 
+TWEEN_LIFETIME_CALL = re.compile(r"\.\s*(?:SetLink|DOComplete|DOKill)\s*\(")
+
+
+def tween_lifetime_call(lines, added, path=""):
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: аниматор гасит прежнюю цепочку по полю на старте и в CleanUp.
+    # SetLink, DOComplete и DOKill на объекте — вторая жизнь анимации мимо шаблона; в аниматорах проекта их нет.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and TWEEN_LIFETIME_CALL.search(source[number - 1]):
+            yield number, ("SetLink, DOComplete и DOKill мимо шаблона аниматора: прежнюю цепочку гасит "
+                           "CreateSequence(ref _sequence) на старте и Kill(ref _sequence) в CleanUp")
+
+
 TWEEN_CALLBACK = re.compile(r"^[ \t]*\.\s*AppendCallback\s*\(", re.M)
 TWEEN_ON_COMPLETE = re.compile(r"\.\s*OnComplete\s*\(")
 
@@ -1988,7 +2003,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           header_after_assignment, component_transform)
 PATH_CHECKS = (refresh_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
-               tween_final_callback, indexed_element_call)
+               tween_final_callback, tween_lifetime_call, indexed_element_call)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3250,6 +3265,16 @@ def self_test():
     assert not list(tween_timer(service, {2}, "src/game/Assets/Code/Gameplay/DoTween/DoTweenService.cs")), "service stays out"
     assert not list(tween_timer(timers, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
     print("tween-timer self-test ok")
+    lifetime = [".SetLink(gameObject);",
+                "CoinItem.transform.DOComplete();",
+                "_hand.DOKill();",
+                "_doTweenService.Kill(ref _sequence);",
+                "string text = \".SetLink(gameObject)\";",
+                "_doTweenService.CreateSequence(ref _landingSequence)"]
+    flagged = [number for number, _ in tween_lifetime_call(lifetime, set(range(1, len(lifetime) + 1)), animator_path)]
+    assert flagged == [1, 2, 3], flagged
+    assert not list(tween_lifetime_call(lifetime, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
+    print("tween-lifetime self-test ok")
     chains = ["_doTweenService.CreateSequence(ref _sequence)",
               "    .AppendInterval(FrameHideDelay)",
               "    .AppendCallback(PlayHideFrame);",
