@@ -9,7 +9,7 @@ import re
 import shlex
 import subprocess
 import sys
-from collections import Counter, namedtuple
+from collections import Counter, defaultdict, namedtuple
 
 
 def run(args, cwd):
@@ -1630,6 +1630,180 @@ def editor_root_tag(cwd):
     return found
 
 
+UI_SCRIPTS = {"fe87c0e1cc204ed48ad3b37840f39efc": "Image", "1344c3c82d62a2a41a3576d8abb8e3ea": "RawImage",
+              "5f7201a12d95ffc409449d95f23cf332": "Text", "f4688fdb7df04437aeb418b961361dc5": "Text",
+              "4e29b1a8efbd4b44bb3f3716e73f07ff": "Button", "9085046f02f69544eb97fd06b6048fe2": "Toggle",
+              "67db9e8f0e2ae9c40bc1e2b64352a6b4": "Slider", "1aa08ab6e0800fa44ae55d278d1423e3": "ScrollRect",
+              "d199490a83bb2b844b9695cbf13b01ef": "InputField", "2da0c512f12947e489f739169773d7ca": "InputField",
+              "31a19414c41e5ae4aae2af33fee712f6": "Mask", "3312d7739989d2b4e91e6319e9a96d76": "Mask"}
+UI_INTERACTIVE = {"Button": "button", "Toggle": "toggle", "Slider": "slider", "ScrollRect": "scroll", "InputField": "input"}
+UI_ROLE_COMPONENT = {role: component for component, role in UI_INTERACTIVE.items()}
+UI_ROLE_COMPONENT.update(image="Image", rawImage="RawImage", text="Text", mask="Mask")
+UI_NAME = re.compile(r"[A-Z][A-Za-z0-9]*_(screen|dialogue|container|item|button|toggle|slider|image|rawImage|particle|text"
+                     r"|input|scroll|mask|point)")
+UnityNode = namedtuple("UnityNode", "name tag position father children rect classes raycast")
+
+
+def project_scripts(cwd):
+    # Свой класс проекта с именем компонента uGUI (`Toggle` настроек coin-merge) играет ту же роль.
+    metas = [path for path in run(["git", "ls-files", "--cached", "-z", "--", "*.cs.meta"], cwd).split("\0")
+             if path.rsplit("/", 1)[-1][:-len(".cs.meta")] in UI_INTERACTIVE]
+    scripts = {}
+    for path in metas:
+        guid = re.search(r"^guid: (\w+)", run(["git", "show", f":{path}"], cwd), re.M)
+        if guid:
+            scripts[guid.group(1)] = path.rsplit("/", 1)[-1][:-len(".cs.meta")]
+    return scripts
+
+
+def unity_nodes(text, scripts=None):
+    # Узлы сцены или префаба по fileID их GameObject. Ребёнок из вложенного префаба остаётся в списке детей своим
+    # fileID трансформа: имя его корня лежит в исходном префабе и проверяется там, а переименование экземпляра —
+    # в `renames` по экземпляру и цели.
+    heads = list(re.finditer(r"^--- !u!(\d+) &(-?\d+)( stripped)?$", text, re.M))
+    objects = {head.group(2): (head.group(1), bool(head.group(3)), head.end(), following.start() if following else len(text))
+               for head, following in zip(heads, heads[1:] + [None])}
+
+    def body(fid):
+        _, _, start, end = objects[fid]
+        return text[start:end]
+
+    def reference(source, key):
+        match = re.search(rf"^  {key}: \{{fileID: (-?\d+)", source, re.M)
+        return match.group(1) if match else "0"
+
+    owner = {fid: reference(body(fid), "m_GameObject") for fid, (kind, stripped, _, _) in objects.items()
+             if kind in ("4", "224", "114") and not stripped}
+    targets = {owner.get(reference(body(fid), "m_TargetGraphic")) for fid, (kind, _, _, _) in objects.items() if kind == "114"}
+    nodes = {}
+    for fid, go in owner.items():
+        if objects[fid][0] == "114":
+            continue
+
+        transform, source = body(fid), body(go) if go in objects else ""
+        tag = re.search(r"^  m_TagString: (.*)$", source, re.M)
+        name = re.search(r"^  m_Name: (.*)$", source, re.M)
+        classes, raycast = [], []
+        for component in re.findall(r"^  - component: \{fileID: (-?\d+)\}", source, re.M):
+            kind = objects.get(component, ("0",))[0]
+            if kind == "223":
+                classes.append("Canvas")
+            if kind != "114":
+                continue
+
+            script = re.search(r"m_Script: \{fileID: -?\d+, guid: (\w+)", body(component))
+            guid = script.group(1) if script else ""
+            cls = UI_SCRIPTS.get(guid) or (scripts or {}).get(guid, "Script")
+            classes.append(cls)
+            if cls in ("Image", "RawImage", "Text") and re.search(r"^  m_RaycastTarget: 1$", body(component), re.M) \
+                    and re.search(r"^  m_Enabled: 1$", body(component), re.M):
+                raycast.append(cls)
+        father = reference(transform, "m_Father")
+        nodes[go] = UnityNode(name.group(1).strip().strip("'\"") if name else "?", tag.group(1).strip() if tag else "",
+                              objects[go][2] + name.start(1) if name else objects[fid][2], owner.get(father),
+                              tuple(owner.get(child, child) for child in re.findall(r"^  - \{fileID: (-?\d+)\}$", transform, re.M)),
+                              objects[fid][0] == "224", tuple(sorted(classes)), tuple(sorted(raycast)))
+    renames = {}
+    for fid, (kind, _, start, end) in objects.items():
+        if kind != "1001":
+            continue
+
+        parent = re.search(r"^\s+m_TransformParent: \{fileID: (-?\d+)", body(fid), re.M)
+        parent = owner.get(parent.group(1) if parent else "0")
+        for match in re.finditer(r"- target: \{fileID: (-?\d+)[^}]*\}\n\s+propertyPath: m_Name\n\s+value: (.*)", text[start:end]):
+            renames[fid, match.group(1)] = (match.group(2).strip().strip("'\""), start + match.start(2), parent)
+    return nodes, targets, renames
+
+
+def ui_hierarchy_problems(text, previous_texts, scripts=None):
+    # UI_HIERARCHY_GUIDELINES.md, «Именование» и «Размещение компонентов». Узел UI называется `<Смысл>_<роль>` по главной
+    # роли: кнопка, тогл, слайдер, скролл и поле ввода важнее картинки на том же узле. `_image`, `_rawImage` и `_text`
+    # остаются листьями: сердце с числом в HUD — `Heart_container`. Соседи не повторяют имя, тексты не ловят тапы.
+    # Проверяются новые и изменённые узлы, старое дерево чинит аудит. Корень префаба называется файлом, который грузит
+    # фабрика (`UIBackground`, `BalloonHint`), макеты под `[EditorTools]` и `EditorOnly` хук не смотрит.
+    nodes, targets, renames = unity_nodes(text, scripts)
+    previous = [unity_nodes(other, scripts) for other in previous_texts]
+
+    def same(node, other, fields):
+        return other is not None and all(getattr(node, field) == getattr(other, field) for field in fields)
+
+    changed = {go for go, node in nodes.items() if not any(same(node, old[0].get(go), ("name", "classes", "raycast")) for old in previous)}
+    grown = {go for go, node in nodes.items() if not any(same(node, old[0].get(go), ("children",)) for old in previous)}
+
+    def chain(go):
+        while go in nodes:
+            yield go
+            go = nodes[go].father
+
+    def ui(go):
+        top = list(chain(go))
+        return nodes[go].rect and (nodes[top[-1]].rect or any("Canvas" in nodes[link].classes for link in top)) \
+            and not any(nodes[link].name == "[EditorTools]" or nodes[link].tag == "EditorOnly" for link in top)
+
+    problems = []
+
+    def report(go, message, name=None, position=None):
+        node_path = "/".join([*reversed([nodes[link].name for link in chain(go)]), *([name] if name else [])])
+        problems.append((text.count("\n", 0, position or nodes[go].position) + 1, f"{node_path}: {message}"))
+
+    for key, (name, position, parent) in renames.items():
+        if parent in nodes and ui(parent) and not UI_NAME.fullmatch(name) \
+                and not any(old[2].get(key, ("",))[0] == name for old in previous):
+            report(parent, "имя экземпляра префаба в UI — `<Смысл>_<роль>` без номера копии: строки списка создаёт код", name, position)
+
+    for go, node in nodes.items():
+        if not ui(go):
+            continue
+
+        match = UI_NAME.fullmatch(node.name)
+        role = match.group(1) if match else None
+        interactive = [UI_INTERACTIVE[cls] for cls in node.classes if cls in UI_INTERACTIVE]
+        canvas_root = "Canvas" in node.classes and not (node.father in nodes and ui(node.father))
+        if go in changed and node.father is not None:
+            if canvas_root and not re.fullmatch(r"[A-Z][A-Za-z0-9]*", node.name):
+                report(go, "корень канваса называется по владельцу без суффикса: `LevelHUD`, `BoardHUD`")
+            elif not canvas_root and not role:
+                report(go, "имя узла UI — `<Смысл>_<роль>` с суффиксом главной роли: `Close_button`, `Gems_container`")
+        if go in changed and role and interactive and role not in interactive and role not in ("dialogue", "screen", "item"):
+            report(go, f"на узле компонент роли _{interactive[0]}: имя по главной роли, а не по графике")
+        elif go in changed and UI_ROLE_COMPONENT.get(role) and UI_ROLE_COMPONENT[role] not in node.classes and "Script" not in node.classes:
+            report(go, f"_{role} без компонента {UI_ROLE_COMPONENT[role]}: суффикс называет главную роль узла")
+        if role in ("image", "rawImage", "text") and node.children and go in changed | grown:
+            report(go, f"_{role} с детьми: узел с детьми называется _container, его картинка служит подложкой")
+        if go in changed and "Text" in node.raycast and go not in targets and not interactive:
+            report(go, "текст ловит тапы: у декоративного текста выключи Raycast Target")
+
+    siblings = defaultdict(list)
+    for go, node in nodes.items():
+        if node.father in nodes and ui(go):
+            siblings[node.father, node.name].append(go)
+    for (_, name), group in siblings.items():
+        if len(group) > 1 and set(group) & (changed | grown):
+            report(group[0], f"{len(group)} соседа с именем {name}: внутри одного родителя имена не повторяются")
+    return sorted(problems)
+
+
+def ui_hierarchy(cwd):
+    found, scripts = [], None
+    merging = merge_head(cwd)
+    changes = iter(run(["git", "diff", "--cached", "--name-status", "-M", "--diff-filter=AMR", "-z"], cwd).split("\0"))
+    for status in changes:
+        if not status:
+            break
+
+        previous_path = next(changes)
+        path = next(changes) if status.startswith("R") else previous_path
+        if not path.endswith((".prefab", ".unity")) or "Assets/" not in path or re.search(r"/(Plugins|Samples|TextMesh Pro)/", path):
+            continue
+
+        bases = [] if status.startswith("A") else ["HEAD"] + ([merging] if merging else [])
+        previous = [text for base in bases for text in [run(["git", "show", f"{base}:{previous_path}"], cwd)] if text]
+        text = run(["git", "show", f":{path}"], cwd)
+        scripts = scripts if scripts is not None else project_scripts(cwd)
+        found.extend(f"{path}:{line}: {message}" for line, message in ui_hierarchy_problems(text, previous, scripts))
+    return found
+
+
 def foreign_app_config(cwd):
     # INTEGRATION_GUIDELINES.md, «Установка SDK»: файл приложения из кабинета Firebase (`google-services.json`,
     # `GoogleService-Info.plist`) относится к одному приложению. Коммит, который трогает такой файл или настройки
@@ -2171,7 +2345,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3435,6 +3609,78 @@ public void Execute()
     assert video_frame_size(b"version https://git-lfs.github.com/spec/v1") == (0, 0), "A file without boxes has no frame"
     assert video_frame_size(box(b"moov", box(b"trak", b"\0\0\0\x08tkhd"))) == (0, 0), "A cut track header reads as no frame"
     print("video-size self-test ok")
+
+    guids = {name: guid for guid, name in UI_SCRIPTS.items()}
+    guids.update(Text="f4688fdb7df04437aeb418b961361dc5", Toggle="abcabcabcabcabcabcabcabcabcabc12")
+
+    def ui_prefab(nodes, instances=()):
+        # nodes: (go, name, father, [(class, raycast, target)], tag); fileID трансформа — go + "1", компонентов — go + "2"…
+        parts = ["%YAML 1.1\n"]
+        for go, name, father, components, tag in nodes:
+            children = [child for child, _, parent, _, _ in nodes if parent == go]
+            parts.append(f"--- !u!1 &{go}\nGameObject:\n  m_Component:\n  - component: {{fileID: {go}1}}\n"
+                         + "".join(f"  - component: {{fileID: {go}{index + 2}}}\n" for index in range(len(components)))
+                         + f"  m_Name: {name}\n  m_TagString: {tag}\n")
+            parts.append(f"--- !u!224 &{go}1\nRectTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Children:"
+                         + ("".join(f"\n  - {{fileID: {child}1}}" for child in children) if children else " []")
+                         + f"\n  m_Father: {{fileID: {father + '1' if father else 0}}}\n")
+            for index, (cls, raycast, target) in enumerate(components):
+                parts.append(f"--- !u!114 &{go}{index + 2}\nMonoBehaviour:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: 1\n"
+                             f"  m_Script: {{fileID: 11500000, guid: {guids[cls]}, type: 3}}\n  m_RaycastTarget: {raycast}\n"
+                             f"  m_TargetGraphic: {{fileID: {target}}}\n")
+        for fid, parent, name in instances:
+            parts.append(f"--- !u!1001 &{fid}\nPrefabInstance:\n  m_Modification:\n    serializedVersion: 3\n"
+                         f"    m_TransformParent: {{fileID: {parent}1}}\n    m_Modifications:\n"
+                         f"    - target: {{fileID: 555, guid: 0123, type: 3}}\n      propertyPath: m_Name\n      value: {name}\n"
+                         f"      objectReference: {{fileID: 0}}\n")
+        return "".join(parts)
+
+    image, text_on, text_off = ("Image", 0, 0), ("Text", 1, 0), ("Text", 0, 0)
+    base = [("10", "Test_dialogue", None, [], "Untagged"), ("11", "Legacy", "10", [image], "Untagged"),
+            ("12", "Old_image", "10", [image], "Untagged"), ("13", "Old_text", "12", [text_off], "Untagged"),
+            ("14", "Play_button", "10", [("Image", 1, 0), ("Button", 0, "142")], "Untagged"),
+            ("15", "Name_text", "14", [text_on], "Untagged")]
+    added = [("16", "Title", "10", [text_off], "Untagged"), ("17", "Close_image", "10", [image, ("Button", 0, "172")], "Untagged"),
+             ("18", "Icon_image", "10", [image], "Untagged"), ("19", "Count_text", "18", [text_off], "Untagged"),
+             ("20", "Gem_image", "10", [image], "Untagged"), ("21", "Gem_image", "10", [image], "Untagged"),
+             ("22", "[EditorTools]", "10", [], "EditorOnly"), ("23", "cont - figma", "22", [("Image", 1, 0)], "Untagged"),
+             ("24", "Header_text", "10", [text_on], "Untagged"), ("25", "Toggle_container", "10", [image, ("Toggle", 0, 0)], "Untagged"),
+             ("26", "New_text", "12", [text_off], "Untagged")]
+    renamed = [base[0], ("11", "Legacy2", "10", [image], "Untagged")] + base[2:]
+    previous = ui_prefab(base, [("90", "14", "Row_item")])
+    current = ui_prefab(renamed + added, [("90", "14", "Row_item"), ("91", "10", "Row_item (1)")])
+    scripts = {guids["Toggle"]: "Toggle"}
+    path = "src/game/Assets/UI/Test_dialogue.prefab"
+    flagged = [message.split(": ")[0].rsplit("/", 1)[-1] for _, message in ui_hierarchy_problems(current, [previous], scripts)]
+    assert sorted(flagged) == sorted(["Legacy2", "Old_image", "Title", "Close_image", "Icon_image", "Header_text",
+                                      "Toggle_container", "Gem_image", "Row_item (1)"]), flagged
+    assert not ui_hierarchy_problems(previous, [previous], scripts), "Untouched legacy nodes are left to the audit"
+    assert sorted(message.split(": ")[0].rsplit("/", 1)[-1] for _, message in ui_hierarchy_problems(previous, [], scripts)) \
+        == ["Legacy", "Name_text", "Old_image"], "A new file is checked whole, the prefab root keeps the file name"
+    prefab_root_canvas = ui_prefab([("30", "Curtain", None, [], "Untagged"), ("31", "Cloud1", "30", [image], "Untagged")])
+    assert [message.split(": ")[0] for _, message in ui_hierarchy_problems(prefab_root_canvas, [], {})] == ["Curtain/Cloud1"]
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(file, source):
+            Path(cwd, file).parent.mkdir(parents=True, exist_ok=True)
+            Path(cwd, file).write_text(source)
+            git("add", "--", file)
+
+        git("init", "-q")
+        stage("src/game/Assets/Code/Settings/Toggle.cs.meta", f"fileFormatVersion: 2\nguid: {guids['Toggle']}\n")
+        stage(path, previous)
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+            "commit", "-qm", "Fixture")
+        assert not ui_hierarchy(cwd), "A commit without prefab changes passes"
+        stage(path, current)
+        assert len(ui_hierarchy(cwd)) == 9 and any("Toggle_container" in problem for problem in ui_hierarchy(cwd)), \
+            "Staged prefab changes are checked, the project Toggle class counts as a toggle"
+        stage("src/game/Assets/Plugins/Vendor/Panel.prefab", previous)
+        assert len(ui_hierarchy(cwd)) == 9, "Vendor prefabs under Plugins are not checked"
+    print("ui-hierarchy self-test ok")
 
 
 if __name__ == "__main__":

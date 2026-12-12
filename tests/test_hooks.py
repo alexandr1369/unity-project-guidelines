@@ -105,6 +105,7 @@ class HookTests(unittest.TestCase):
         self.assertIn("type-head-word self-test ok", result.stdout)
         self.assertIn("component-context self-test ok", result.stdout)
         self.assertIn("purchase-word self-test ok", result.stdout)
+        self.assertIn("ui-hierarchy self-test ok", result.stdout)
         self.assertIn("vendor-package-files self-test ok", result.stdout)
         self.assertIn("destructed-filter self-test ok", result.stdout)
 
