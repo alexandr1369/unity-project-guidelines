@@ -1721,6 +1721,9 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
     # остаются листьями: сердце с числом в HUD — `Heart_container`. Соседи не повторяют имя, тексты не ловят тапы.
     # Проверяются новые и изменённые узлы, старое дерево чинит аудит. Корень префаба называется файлом, который грузит
     # фабрика (`UIBackground`, `BalloonHint`), макеты под `[EditorTools]` и `EditorOnly` хук не смотрит.
+    # «Паттерн окна» и «Паттерн скролла»: у окна с `MisstapCatcher_button` панель `Content_container/Background_image`
+    # ловит тапы, иначе тап по пустому месту внутри закрывает окно. Контент скролла под маской — `Content_container`
+    # с прозрачным `Image` и Raycast Target: без подложки список тянется только за кнопки.
     nodes, targets, renames = unity_nodes(text, scripts)
     previous = [unity_nodes(other, scripts) for other in previous_texts]
 
@@ -1772,6 +1775,24 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
             report(go, f"_{role} с детьми: узел с детьми называется _container, его картинка служит подложкой")
         if go in changed and "Text" in node.raycast and go not in targets and not interactive:
             report(go, "текст ловит тапы: у декоративного текста выключи Raycast Target")
+
+    def named(go, name):
+        return [child for child in nodes[go].children if child in nodes and nodes[child].name == name]
+
+    for go, node in nodes.items():
+        if not ui(go):
+            continue
+
+        catchers = named(go, "MisstapCatcher_button") + named(go, "Background_button")
+        panels = [panel for content in named(go, "Content_container") for panel in named(content, "Background_image")]
+        if catchers and panels and not nodes[panels[0]].raycast and {*catchers, *panels} & changed:
+            report(panels[0], "панель окна с промахом не ловит тап: пустое место внутри закрывает окно, включи Raycast Target у панели")
+        viewports = [child for child in node.children if child in nodes and "Mask" in nodes[child].classes]
+        contents = [child for viewport in viewports for child in nodes[viewport].children if child in nodes]
+        if "ScrollRect" in node.classes and len(contents) == 1 and {go, *viewports, *contents} & (changed | grown) \
+                and (nodes[contents[0]].name != "Content_container" or "Image" not in nodes[contents[0]].raycast):
+            report(contents[0], "контент скролла — Content_container с прозрачным Image и Raycast Target: без подложки список "
+                                "тянется только за кнопки")
 
     siblings = defaultdict(list)
     for go, node in nodes.items():
@@ -3657,6 +3678,18 @@ public void Execute()
     assert not ui_hierarchy_problems(previous, [previous], scripts), "Untouched legacy nodes are left to the audit"
     assert sorted(message.split(": ")[0].rsplit("/", 1)[-1] for _, message in ui_hierarchy_problems(previous, [], scripts)) \
         == ["Legacy", "Name_text", "Old_image"], "A new file is checked whole, the prefab root keeps the file name"
+    window = [("40", "Shop_dialogue", None, [], "Untagged"),
+              ("41", "MisstapCatcher_button", "40", [("Image", 1, 0), ("Button", 0, "412")], "Untagged"),
+              ("42", "Content_container", "40", [], "Untagged"), ("43", "Background_image", "42", [image], "Untagged"),
+              ("44", "Content_scroll", "42", [("ScrollRect", 0, 0)], "Untagged"),
+              ("45", "Viewport_container", "44", [("Image", 1, 0), ("Mask", 0, 0)], "Untagged"),
+              ("46", "Items_container", "45", [], "Untagged"), ("47", "Row_item", "46", [image], "Untagged")]
+    assert sorted(message.split(": ")[0].rsplit("/", 1)[-1] for _, message in ui_hierarchy_problems(ui_prefab(window), [], {})) \
+        == ["Background_image", "Items_container"], "A see-through panel and a scroll without a content catcher are flagged"
+    fixed = window[:3] + [("43", "Background_image", "42", [("Image", 1, 0)], "Untagged")] + window[4:6] \
+        + [("46", "Content_container", "45", [("Image", 1, 0)], "Untagged"), window[7]]
+    assert not ui_hierarchy_problems(ui_prefab(fixed), [], {}), "A panel that takes taps and a scroll content catcher pass"
+    assert not ui_hierarchy_problems(ui_prefab(window), [ui_prefab(window)], {}), "An untouched legacy window is left to the audit"
     prefab_root_canvas = ui_prefab([("30", "Curtain", None, [], "Untagged"), ("31", "Cloud1", "30", [image], "Untagged")])
     assert [message.split(": ")[0] for _, message in ui_hierarchy_problems(prefab_root_canvas, [], {})] == ["Curtain/Cloud1"]
 
