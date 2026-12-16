@@ -382,7 +382,8 @@ def flat_ternary(expression):
 
 def expression_wrapping(lines, added):
     # CODE_STYLE.md, «Методы»: вызов — одной строкой или с компактным хвостом аргументов, сигнатура реализации — одной
-    # строкой или столбцом, перенесённое условие — по связкам && и || с телом в скобках. Структурная раскладка сохраняется.
+    # строкой до 120 символов или столбцом, перенесённое условие — по связкам && и || с телом в скобках.
+    # Структурная раскладка сохраняется.
     source = "\n".join(lines)
 
     masked, position = list(source), 0
@@ -507,11 +508,19 @@ def expression_wrapping(lines, added):
         if (declaration and not prefix.startswith("new ") or local_declaration) and "=>" not in prefix:
             declarations.append((opening, closing))
             parameters = source[opening + 1:closing]
-            if "\n" in parameters and not source[closing + 1:].lstrip().startswith(";"):
+            body = re.search(r"\{|;|=>", source[closing + 1:])
+            has_body = bool(body) and body.group() != ";"
+            if "\n" in parameters and has_body:
                 top = top_level_expression(angle_masked(parameters)) or ""
                 commas = [index for index, character in enumerate(top) if character == ","]
                 if not wrapped_after(parameters, -1) or not all(wrapped_after(parameters, comma) for comma in commas):
                     report(prefix_start, closing, "сигнатура перенесена частично: в реализации пиши параметры одной строкой или каждый на своей строке, начиная с первого")
+            elif has_body and parameters.strip():
+                line_end = source.find("\n", closing)
+                width = (len(source) if line_end < 0 else line_end) - prefix_start
+                if width > GUIDE_WIDTH:
+                    report(prefix_start, closing, f"сигнатура реализации в одну строку длиннее {GUIDE_WIDTH} символов ({width}): пиши её столбцом, "
+                                                  f"перенос сразу после ( и каждый параметр на своей строке; допуск до {WRAP_WIDTH} — только для вызова, присваивания и условия")
             continue
         control = re.search(r"\b(if|while|for|foreach)\s*$", prefix)
         if "\n" not in source[prefix_start:closing]:
@@ -2427,6 +2436,10 @@ def self_test():
         ["public Dialogue(", "    Service first, Service second) { }"],
         ["public Dialogue(Service first,", "    Service second) { }"],
         ["private bool IsReady(int first,", "    int second) =>", "    first > second;"],
+        ["        private void Construct(IStaticDataService staticDataService, IExceptionProvider exceptionProvider, IDoTweenService doTweenService)",
+         "        {", "        }"],
+        ["        public OpenBoosterUnlockDialogueOnTimerUpSystem(GameContext game, MetaContext meta, IDialogueService dialogueService)",
+         "        {", "        }"],
     ]
     for sample in wrapped:
         assert list(expression_wrapping(sample, set(range(1, len(sample) + 1)))), sample
@@ -2472,6 +2485,12 @@ def self_test():
         ["public void Execute(GameEntity entity, int count) { }"],
         ["private void Construct(", "    Service first,", "    Service second) { }"],
         ["[Inject] private void Construct(", "    Service first,", "    Service second) { }"],
+        ["        private void Construct(IStaticDataService staticDataService, IExceptionProvider exceptionProvider)", "        {", "        }"],
+        ["    protected abstract void Apply(IStaticDataService staticDataService, IExceptionProvider exceptionProvider, IDoTweenService doTweenService);"],
+        ["    void SendLevelComplete(int attempt, int seconds, int deals, int moves, int boostersUsed, int gemsSpent, int livesLeft, bool won);"],
+        ["        TEntity Raycast<TEntity>(Ray ray, float maxDistance, int layerMask, QueryTriggerInteraction triggerInteraction) where TEntity : class;"],
+        ["        public IEnumerator WhenAnotherBoosterButtonIsPressedAndReleasedDuringMagnetTargeting_ThenOnlyTargetingIsCancelled()", "        {", "        }"],
+        ["        public static GameEntity CreateBoardWithSlotsAndCoinsForTheLongestPossibleTestScenarioName()", "        {", "        }"],
         ["GameEntity Create(", "    Config config,", "    int count) { return null; }"],
         ["public Dialogue(", "    Service first,", "    Service second) { }"],
         ["delegate void Callback(", "    int first,", "    int second);"],
