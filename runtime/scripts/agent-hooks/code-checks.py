@@ -731,6 +731,35 @@ def tween_lifetime_call(lines, added, path=""):
                            "CreateSequence(ref _sequence) на старте и Kill(ref _sequence) в CleanUp")
 
 
+TWEEN_MANUAL_UPDATE = re.compile(r"\.\s*ManualUpdate\s*\(|\bUpdateType\s*\.\s*Manual\b")
+
+
+def tween_manual_update(lines, added, path=""):
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: твин идёт обычным ходом DOTween, как в аниматорах проекта.
+    # Ручной ход заводит у вида свой Update с подсчётом кадра мимо шаблона; в проекте так не делают.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and TWEEN_MANUAL_UPDATE.search(source[number - 1]):
+            yield number, ("ручной ход твина (ManualUpdate, UpdateType.Manual) мимо шаблона аниматора: "
+                           "твин идёт обычным ходом DOTween, как полоса уровня в LevelHUD")
+
+
+CURTAIN_PLUGIN_COMPONENT = re.compile(r"\bclass\s+\w+\s*:\s*MonoBehaviour\b")
+
+
+def curtain_plugin_component(lines, added, path=""):
+    # INTRO_CURTAIN.md, «Граница проекта и плагина»: Runtime плагина шторки — фасад и мост к нативу.
+    # Компонент плагина на префабе проекта привязывает его анимацию к плагину; плагин читает префаб при выгрузке.
+    if "/Plugins/CurtainForge/Runtime/" not in path:
+        return
+    for number in sorted(added):
+        if number <= len(lines) and CURTAIN_PLUGIN_COMPONENT.search(lines[number - 1]):
+            yield number, ("компонент в Runtime плагина шторки: на префабе проекта только компоненты Unity, "
+                           "то, что идёт за загрузкой, задаёт клип аниматора, плагин читает его при выгрузке")
+
+
 TWEEN_CALLBACK = re.compile(r"^[ \t]*\.\s*AppendCallback\s*\(", re.M)
 TWEEN_ON_COMPLETE = re.compile(r"\.\s*OnComplete\s*\(")
 
@@ -2221,7 +2250,8 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           header_after_assignment, component_transform)
 PATH_CHECKS = (refresh_method_name, update_toggle_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
-               tween_final_callback, tween_lifetime_call, indexed_element_call)
+               tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
+               curtain_plugin_component)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3511,6 +3541,24 @@ def self_test():
     assert flagged == [1, 2, 3], flagged
     assert not list(tween_lifetime_call(lifetime, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
     print("tween-lifetime self-test ok")
+    manual = ["_progressTween.ManualUpdate(deltaTime, deltaTime);",
+              "    .SetUpdate(UpdateType.Manual);",
+              "    .SetEase(Ease.Linear);",
+              "string text = \".ManualUpdate(1f, 1f)\";",
+              "    .SetUpdate(UpdateType.Normal, true);"]
+    flagged = [number for number, _ in tween_manual_update(manual, set(range(1, len(manual) + 1)), animator_path)]
+    assert flagged == [1, 2], flagged
+    assert not list(tween_manual_update(manual, {1}, "src/game/Assets/Code/Tests/PlayMode/BoardTests.cs")), "Tests stay out"
+    print("tween-manual-update self-test ok")
+    plugin = ["public class CurtainProgressFill : MonoBehaviour",
+              "public interface IIntroCurtainService",
+              "public class NativeIntroCurtainService : IIntroCurtainService"]
+    runtime_path = "src/game/Assets/Plugins/CurtainForge/Runtime/CurtainProgressFill.cs"
+    flagged = [number for number, _ in curtain_plugin_component(plugin, {1, 2, 3}, runtime_path)]
+    assert flagged == [1], flagged
+    project_path = "src/game/Assets/Code/Infrastructure/Curtain/Intro/CurtainIntroAnimator.cs"
+    assert not list(curtain_plugin_component(plugin, {1}, project_path)), "project code stays out"
+    print("curtain-plugin-component self-test ok")
     chains = ["_doTweenService.CreateSequence(ref _sequence)",
               "    .AppendInterval(FrameHideDelay)",
               "    .AppendCallback(PlayHideFrame);",
