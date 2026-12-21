@@ -1959,6 +1959,157 @@ def foreign_app_config(cwd):
                              f"ключи и файлы из кабинетов добавляй при регистрации этого приложения, чужие убери")
     return found
 
+USING_DIRECTIVE = re.compile(r"^[ \t]*using[ \t]+(?:static[ \t]+)?(?:\w+[ \t]*=[ \t]*)?([A-Za-z_][\w.]*)[ \t]*;", re.M)
+NAMESPACE_DECLARATION = re.compile(r"^[ \t]*namespace[ \t]+([A-Za-z_]\w*)", re.M)
+# JSON-сериализация — инструмент языка, как System.Text.Json: её берут модели сохранений любого модуля.
+LANGUAGE_NAMESPACES = {"System", "Microsoft", "Mono", "Newtonsoft"}
+
+
+def project_code(path):
+    # Свой игровой код Unity-проекта: без вендорских плагинов, тестов, сгенерированного и инструментов редактора.
+    return path.endswith(".cs") and "Assets/" in path and not re.search(r"/(Plugins|Tests|Generated|Editor)/", path)
+
+
+def top_folder(path):
+    return path.split("Assets/", 1)[1].split("/")[0]
+
+
+def nearby_projects(cwd):
+    # Unity-проекты в папке, где лежит основная копия репозитория, кроме неё самой и её worktree. Список не задан
+    # заранее: у каждого пользователя на машине свои проекты.
+    common = os.path.realpath(os.path.join(cwd, run(["git", "rev-parse", "--git-common-dir"], cwd).strip()))
+    folder = os.path.dirname(os.path.dirname(common))
+    projects = []
+    for root, folders, _ in os.walk(folder):
+        if os.path.isfile(os.path.join(root, "ProjectSettings", "ProjectVersion.txt")):
+            other = run(["git", "rev-parse", "--git-common-dir"], root).strip()
+            if not other or os.path.realpath(os.path.join(root, other)) != common:
+                projects.append(root)
+            folders.clear()
+        elif root[len(folder):].count(os.sep) >= 3:
+            folders.clear()
+        else:
+            folders[:] = sorted(name for name in folders if not name.startswith(".") and name != "Library")
+    return folder, projects
+
+
+def sdk_root(name):
+    # Производитель: Firebase и Firebase.Analytics — один SDK. Под корнем Unity живут разные пакеты, поэтому
+    # для неё корень — два сегмента: Unity.Notifications, UnityEngine.Purchasing.
+    parts = name.split(".")
+    return ".".join(parts[:2] if parts[0] in {"Unity", "UnityEngine", "UnityEditor"} else parts[:1])
+
+
+def sdk_product(name):
+    # Продукт производителя: Google.Play и Google.Ads — разные интеграции.
+    return ".".join(name.split(".")[:2])
+
+
+def module_folder(path):
+    # Папка модуля: третий уровень от Assets (Code/Meta/Firebase), у фич четвёртый (Code/Gameplay/Features/Boosters).
+    parts = path.split("Assets/", 1)[1].split("/")
+    return "/".join(parts[:4 if parts[2:3] == ["Features"] else 3])
+
+
+def sibling_modules(products, analogs):
+    # Модуль соседнего проекта на продукте SDK. Решает проект, где продукт берут чаще всего: если он разбросан
+    # по модулям, это библиотека общего назначения. Модуль — папка, где лежит не меньше половины таких файлов
+    # и хотя бы два файла с этим производителем: один файл с namespace движка — ещё не интеграция.
+    modules = {}
+    for product in products:
+        users = defaultdict(list)
+        for owner, path, _, names in analogs:
+            if any(sdk_product(name) == product for name in names):
+                users[owner].append(path)
+        if not users:
+            continue
+
+        project = max(sorted(users), key=lambda owner: len(users[owner]))
+        folder, count = Counter(module_folder(path) for path in users[project]).most_common(1)[0]
+        members = [path for owner, path, _, names in analogs if owner == project and module_folder(path) == folder
+                   and any(sdk_root(name) == sdk_root(product) for name in names)]
+        if count * 2 >= len(users[project]) and len(members) >= 2:
+            modules[product] = (project, folder)
+    return modules
+
+
+def carried_over(source, analog):
+    # Файл перенесён как есть, если в нём на месте хотя бы половина значимых строк исходника: правки под проверки
+    # этого проекта меняют отдельные строки, а написанный заново файл совпадает только скобками и using.
+    lines = {line.strip() for line in source.splitlines()}
+    meaningful = [line.strip() for line in analog.splitlines() if len(line.strip()) > 3 and not USING_DIRECTIVE.match(line)]
+    return bool(meaningful) and sum(line in lines for line in meaningful) * 2 >= len(meaningful)
+
+
+def fresh_products(sources, used, own_roots):
+    # Продукты SDK, которых ещё нет в коде проекта: не свой код, не язык и не взятый раньше производитель.
+    fresh = {}
+    for path, source in sources.items():
+        roots = own_roots | LANGUAGE_NAMESPACES | set(NAMESPACE_DECLARATION.findall(source))
+        products = {sdk_product(name) for name in USING_DIRECTIVE.findall(source)
+                    if sdk_root(name) not in used and name.split(".")[0] not in roots}
+        if products:
+            fresh[path] = products
+    return fresh
+
+
+def sibling_problems(fresh, sources, analogs):
+    # SDK проходит, если коммит переносит как есть хотя бы один файл с ним из соседнего проекта: остальные файлы
+    # коммита с этим SDK подключают модуль в этом проекте.
+    products = sorted(set().union(*fresh.values()))
+    modules = {product: module for product, module in sibling_modules(products, analogs).items()
+               if not any(any(sdk_product(name) == product for name in names)
+                          and os.path.basename(path) == os.path.basename(staged) and carried_over(sources[staged], text)
+                          for _, path, text, names in analogs for staged in sources)}
+    found = []
+    for path, path_products in sorted(fresh.items()):
+        missing = sorted(path_products & modules.keys())
+        if missing:
+            project, folder = modules[missing[0]]
+            found.append(f"{path}: {', '.join(missing)} впервые в коде проекта, а в проекте {project} на нём уже есть модуль "
+                         f"{folder}: перенеси его файлы как есть первым коммитом, подгонку под этот проект — вторым")
+    return found
+
+
+def sibling_module(cwd):
+    # ARCHITECTURE_GUIDELINES.md, «Сначала существующее решение»: свой код, который впервые в проекте берёт namespace
+    # стороннего SDK или пакета, начинает интеграцию. Если в Unity-проекте рядом на этом namespace уже есть модуль,
+    # коммит переносит его файлы как есть, а подгонка под этот проект идёт следующим коммитом.
+    staged = [path for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM", "-z"], cwd).split("\0")
+              if project_code(path)]
+    grep = run(["git", "grep", "-h", "-F", "using", "HEAD", "--", "*.cs", ":!*/Plugins/*"], cwd)
+    used = {sdk_root(name) for name in USING_DIRECTIVE.findall(grep)}
+    if not staged or not used:
+        return []
+
+    sources = {path: run(["git", "show", f":{path}"], cwd) for path in staged}
+    tops = {top_folder(path) for path in staged}
+    declared = re.findall(r"^HEAD:([^:\n]+):[ \t]*namespace[ \t]+([A-Za-z_]\w*)",
+                          run(["git", "grep", "-F", "namespace", "HEAD", "--", "*.cs"], cwd), re.M)
+    own_roots = {root for path, root in declared if project_code(path) and top_folder(path) in tops}
+    fresh = fresh_products(sources, used, own_roots)
+    if not fresh:
+        return []
+
+    folder, projects = nearby_projects(cwd)
+    wanted = {sdk_root(product) for products in fresh.values() for product in products}
+    analogs = []
+    for project in projects:
+        for top in sorted({top_folder(path) for path in fresh}):
+            for root, _, files in os.walk(os.path.join(project, "Assets", top)):
+                for name in sorted(files):
+                    path = os.path.relpath(os.path.join(root, name), project).replace(os.sep, "/")
+                    if not project_code(path):
+                        continue
+
+                    with open(os.path.join(root, name), encoding="utf-8", errors="replace") as file:
+                        text = file.read()
+                    names = {name for name in USING_DIRECTIVE.findall(text) if sdk_root(name) in wanted}
+                    if names:
+                        analogs.append((os.path.relpath(project, folder).split(os.sep)[0], path, text, names))
+    return sibling_problems(fresh, sources, analogs)
+
+
 def ecs_group_usage(lines, added):
     # OPTIONAL_ENTITAS.md: у Entity-итератора доменное имя.
     source = blank_literals("\n".join(lines))
@@ -2471,7 +2622,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3889,6 +4040,55 @@ public void Execute()
         stage("src/game/Assets/Plugins/Vendor/Panel.prefab", previous)
         assert len(ui_hierarchy(cwd)) == 9, "Vendor prefabs under Plugins are not checked"
     print("ui-hierarchy self-test ok")
+
+    with tempfile.TemporaryDirectory() as folder:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def write(path, source):
+            Path(folder, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(folder, path).write_text(source)
+
+        def stage(path, source):
+            write(f"game/src/game/{path}", source)
+            git("add", "--", f"src/game/{path}")
+
+        def commit():
+            git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+                "commit", "-qm", "Fixture")
+
+        cwd = f"{folder}/game"
+        push = "Assets/Code/Infrastructure/Push/Service/PushService.cs"
+        service = ("using Vendor.Push;\n\nnamespace Code.Infrastructure.Push.Service\n{\n    public class PushService\n    {\n"
+                   "        public void Schedule() =>\n            VendorPush.Send(\"title\");\n\n"
+                   "        public void Cancel() =>\n            VendorPush.CancelAll();\n    }\n}\n")
+        for project in ("game", "other"):
+            write(f"{project}/src/{project}/ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 6000.4.6f1\n")
+        write(f"other/src/other/{push}", service)
+        write("other/src/other/Assets/Code/Infrastructure/Push/Permission/PushPermission.cs", "using Vendor.Push;\n")
+        for module in ("Boot", "Shop", "Board"):
+            write(f"other/src/other/Assets/Code/Meta/{module}/{module}.cs", "using Vendor.Tween;\n")
+        git("init", "-q")
+        stage("Assets/Code/Boot.cs", "using UnityEngine;\n\nnamespace Code\n{\n}\n")
+        commit()
+        own = "Assets/Code/Meta/Notifications/NotificationCenter.cs"
+        stage(own, "using Vendor.Push;\n\nnamespace Code.Meta.Notifications\n{\n}\n")
+        problems = sibling_module(cwd)
+        assert len(problems) == 1 and "в проекте other на нём уже есть модуль Code/Infrastructure/Push" in problems[0], problems
+        stage(push, service.replace("title", "text"))
+        assert not sibling_module(cwd), "Carrying the module file lets the project files that use it pass"
+        stage(push, "using Vendor.Push;\n\nnamespace Code.Infrastructure.Push.Service\n{\n    public class PushService\n"
+                    "    {\n        public void Show(string text) =>\n            Center.Notify(text);\n    }\n}\n")
+        assert len(sibling_module(cwd)) == 2, "A file written anew under the same name does not carry the module"
+        git("rm", "-q", "-f", "--", f"src/game/{push}", f"src/game/{own}")
+        stage("Assets/Code/Meta/Menu.cs", "using Vendor.Tween;\nusing Newtonsoft.Json;\n")
+        stage("Assets/Code/Tests/EditMode/PushTests.cs", "using Vendor.Push;\n")
+        assert not sibling_module(cwd), "A library spread over modules, JSON and tests are not integrations"
+        stage(own, "using Vendor.Push;\n")
+        commit()
+        stage("Assets/Code/Meta/Notifications/NotificationPanel.cs", "using Vendor.Push;\n")
+        assert not sibling_module(cwd), "The SDK is already used in the project"
+    print("sibling-module self-test ok")
 
 
 if __name__ == "__main__":
