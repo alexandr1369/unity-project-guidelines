@@ -760,6 +760,53 @@ def curtain_plugin_component(lines, added, path=""):
                            "то, что идёт за загрузкой, задаёт клип аниматора, плагин читает его при выгрузке")
 
 
+TWEEN_INSERT_CALLBACK = re.compile(r"^[ \t]*\.\s*InsertCallback\s*\(")
+
+
+def tween_insert_callback(lines, added, path=""):
+    # ANIMATION_GUIDELINES.md, «Тайминг и движение»: событие стоит в цепочке там, где наступает, — AppendCallback на границе шагов.
+    # InsertCallback по посчитанному времени среди шагов пересчитывает момент отдельно от них; остаётся для цепочки из одних событий.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and TWEEN_INSERT_CALLBACK.search(source[number - 1]):
+            yield number, ("InsertCallback в цепочке шагов: событие — AppendCallback на границе шагов, "
+                           "момент внутри шага — раздели шаг на два по этому моменту")
+
+
+SYSTEM_COLLECTION_FIELD = re.compile(
+    r"^\s*(?:private|protected|internal|public)\s+(?:static\s+)?(?:readonly\s+)?"
+    r"(?:Dictionary|HashSet|SortedDictionary|SortedSet|SortedList)\s*<[^;()]*>\s+_\w+\s*(?:=|;)")
+
+
+def system_collection_field(lines, added, path=""):
+    # OPTIONAL_ENTITAS.md, «Системы»: поле-коллекция системы — только буфер GetEntities или отсортированная копия выборки.
+    # Словарь и множество в поле — производный индекс или память между кадрами, которые разъезжаются с компонентами.
+    if "Assets/Code/" not in path or "/Systems/" not in path or "/Plugins/" in path or "/Tests/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and SYSTEM_COLLECTION_FIELD.search(source[number - 1]):
+            yield number, ("словарь или множество в поле системы: ответ берётся из компонентов сущностей, "
+                           "поле-коллекция — только буфер GetEntities или отсортированная копия выборки")
+
+
+SWITCH_ARM_NULL = re.compile(r"=>\s*\([^;]*\bnull\b[^;]*\)\s*,?\s*$")
+
+
+def switch_arm_null(lines, added, path=""):
+    # CODE_STYLE.md, «Методы»: отсутствие у варианта своей части не передают null в данных выбора.
+    # Часть, которая есть у одного варианта, лежит в префабе и включается по варианту, а не по проверке на null.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and SWITCH_ARM_NULL.search(source[number - 1]):
+            yield number, ("null в данных варианта: часть, которой нет у других вариантов, лежит в префабе "
+                           "и включается по самому варианту, а не по проверке на null")
+
+
 TWEEN_CALLBACK = re.compile(r"^[ \t]*\.\s*AppendCallback\s*\(", re.M)
 TWEEN_ON_COMPLETE = re.compile(r"\.\s*OnComplete\s*\(")
 
@@ -2251,7 +2298,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
 PATH_CHECKS = (refresh_method_name, update_toggle_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
-               curtain_plugin_component)
+               curtain_plugin_component, tween_insert_callback, system_collection_field, switch_arm_null)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3559,6 +3606,35 @@ def self_test():
     project_path = "src/game/Assets/Code/Infrastructure/Curtain/Intro/CurtainIntroAnimator.cs"
     assert not list(curtain_plugin_component(plugin, {1}, project_path)), "project code stays out"
     print("curtain-plugin-component self-test ok")
+    inserts = ["    .InsertCallback(delay + DealDuration, PlayHiddenCoinsCoverSway)",
+               "    .AppendCallback(HiddenCoinsCoverAnimator.PlaySway)",
+               "_confettiSequence.InsertCallback(delay, blastParticle.Play);",
+               "string text = \".InsertCallback(1f, Play)\";"]
+    flagged = [number for number, _ in tween_insert_callback(inserts, set(range(1, len(inserts) + 1)), animator_path)]
+    assert flagged == [1], flagged
+    assert not list(tween_insert_callback(inserts, {1}, "src/game/Assets/Code/Tests/PlayMode/CoinTests.cs")), "Tests stay out"
+    print("tween-insert-callback self-test ok")
+    fields = ["private readonly Dictionary<int, int> _hiddenGroupArrivals = new();",
+              "private readonly HashSet<int> _shownIds = new();",
+              "private readonly List<GameEntity> _dealtCoinBuffer = new(64);",
+              "private Dictionary<int, int> CaptureResinNeighbors(int fromSlotId, int toSlotId)",
+              "    Dictionary<int, int> previousNeighbors = new();",
+              "private static readonly Dictionary<ObstacleType, int> _limits;"]
+    system_path = "src/game/Assets/Code/Gameplay/Features/Deal/Systems/ApplyDealArrivalSystem.cs"
+    flagged = [number for number, _ in system_collection_field(fields, set(range(1, len(fields) + 1)), system_path)]
+    assert flagged == [1, 2, 6], flagged
+    service_path = "src/game/Assets/Code/Gameplay/Features/Deal/Service/DealService.cs"
+    assert not list(system_collection_field(fields, {1}, service_path)), "only systems"
+    print("system-collection-field self-test ok")
+    arms = ["    ObstacleType.Stone => (StoneName, StoneDescription, StoneMark, null, null),",
+            "    ObstacleType.Resin => (ResinName, ResinDescription, ResinMark),",
+            "    _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)",
+            "    ObstacleType.Stone => (StoneName, \"null\"),"]
+    dialogue_path = "src/game/Assets/Code/Gameplay/Features/Obstacles/UI/ObstacleIntroDialogue.cs"
+    flagged = [number for number, _ in switch_arm_null(arms, set(range(1, len(arms) + 1)), dialogue_path)]
+    assert flagged == [1], flagged
+    assert not list(switch_arm_null(arms, {1}, "src/game/Assets/Code/Tests/EditMode/DialogueTests.cs")), "Tests stay out"
+    print("switch-arm-null self-test ok")
     chains = ["_doTweenService.CreateSequence(ref _sequence)",
               "    .AppendInterval(FrameHideDelay)",
               "    .AppendCallback(PlayHideFrame);",
