@@ -792,19 +792,24 @@ def system_collection_field(lines, added, path=""):
                            "поле-коллекция — только буфер GetEntities или отсортированная копия выборки")
 
 
-SWITCH_ARM_NULL = re.compile(r"=>\s*\([^;]*\bnull\b[^;]*\)\s*,?\s*$")
+SWITCH_ARM_TUPLE = re.compile(r"=>\s*\([^;]*\)\s*,?\s*$")
+EMPTY_VALUE = re.compile(r"\bnull\b|\bstring\.Empty\b")
+EMPTY_LITERAL = re.compile(r'(?<![@$"\\])""(?!")')
 
 
-def switch_arm_null(lines, added, path=""):
-    # CODE_STYLE.md, «Методы»: отсутствие у варианта своей части не передают null в данных выбора.
-    # Часть, которая есть у одного варианта, лежит в префабе и включается по варианту, а не по проверке на null.
+def switch_arm_empty(lines, added, path=""):
+    # CODE_STYLE.md, «Методы»: отсутствие у варианта своей части не передают пустым значением в данных выбора.
+    # Часть, которая есть только у некоторых вариантов, лежит в префабе и включается по самому варианту.
     if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
         return
     source = blank_literals("\n".join(lines)).split("\n")
     for number in sorted(added):
-        if number <= len(source) and SWITCH_ARM_NULL.search(source[number - 1]):
-            yield number, ("null в данных варианта: часть, которой нет у других вариантов, лежит в префабе "
-                           "и включается по самому варианту, а не по проверке на null")
+        if number > len(source) or not SWITCH_ARM_TUPLE.search(source[number - 1]):
+            continue
+        arm = source[number - 1].index("=>")
+        if EMPTY_VALUE.search(source[number - 1][arm:]) or EMPTY_LITERAL.search(lines[number - 1][arm:]):
+            yield number, ("пустое значение в данных варианта: часть, которой нет у других вариантов, лежит в префабе "
+                           "и включается по самому варианту, а не по null или пустой строке")
 
 
 TWEEN_CALLBACK = re.compile(r"^[ \t]*\.\s*AppendCallback\s*\(", re.M)
@@ -2298,7 +2303,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
 PATH_CHECKS = (refresh_method_name, update_toggle_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
-               curtain_plugin_component, tween_insert_callback, system_collection_field, switch_arm_null)
+               curtain_plugin_component, tween_insert_callback, system_collection_field, switch_arm_empty)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3629,12 +3634,17 @@ def self_test():
     arms = ["    ObstacleType.Stone => (StoneName, StoneDescription, StoneMark, null, null),",
             "    ObstacleType.Resin => (ResinName, ResinDescription, ResinMark),",
             "    _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)",
-            "    ObstacleType.Stone => (StoneName, \"null\"),"]
+            "    ObstacleType.Stone => (StoneName, \"null\"),",
+            "    ObstacleType.HiddenColor => (HiddenColorName, HiddenColorDescription, string.Empty),",
+            "    ObstacleType.Resin => (ResinName, \"\"),",
+            "    ObstacleType.Stone => (StoneName, \"O\"),",
+            "    _ => string.Empty",
+            "    ObstacleType.Resin when mark == null => (ResinName, ResinMark),"]
     dialogue_path = "src/game/Assets/Code/Gameplay/Features/Obstacles/UI/ObstacleIntroDialogue.cs"
-    flagged = [number for number, _ in switch_arm_null(arms, set(range(1, len(arms) + 1)), dialogue_path)]
-    assert flagged == [1], flagged
-    assert not list(switch_arm_null(arms, {1}, "src/game/Assets/Code/Tests/EditMode/DialogueTests.cs")), "Tests stay out"
-    print("switch-arm-null self-test ok")
+    flagged = [number for number, _ in switch_arm_empty(arms, set(range(1, len(arms) + 1)), dialogue_path)]
+    assert flagged == [1, 5, 6], flagged
+    assert not list(switch_arm_empty(arms, {1}, "src/game/Assets/Code/Tests/EditMode/DialogueTests.cs")), "Tests stay out"
+    print("switch-arm-empty self-test ok")
     chains = ["_doTweenService.CreateSequence(ref _sequence)",
               "    .AppendInterval(FrameHideDelay)",
               "    .AppendCallback(PlayHideFrame);",
