@@ -771,6 +771,21 @@ def tween_manual_update(lines, added, path=""):
                            "твин идёт обычным ходом DOTween, как полоса уровня в LevelHUD")
 
 
+VIEW_AUDIO_SOURCE = re.compile(r"\bSerializeField\b[^\]]*\].*\bAudioSource\b|^\s*public\s+AudioSource\s+\w+\s*;")
+
+
+def view_audio_source(lines, added, path=""):
+    # ARCHITECTURE_GUIDELINES.md, «Границы зависимостей»: звук живёт в аудиосервисе. Источник на префабе вида умирает вместе
+    # с ним посреди звука, а выключатель звуков в настройках о таком источнике не знает.
+    if "Assets/Code/" not in path or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        if number <= len(source) and VIEW_AUDIO_SOURCE.search(source[number - 1]):
+            yield number, ("источник звука на префабе: звук включает и гасит аудиосервис "
+                           "(PlayGlobalSound, StopGlobalSound), вид хранит только источник, который тот вернул")
+
+
 CURTAIN_PLUGIN_COMPONENT = re.compile(r"\bclass\s+\w+\s*:\s*MonoBehaviour\b")
 
 
@@ -2604,7 +2619,8 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
 PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
-               curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty)
+               curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
+               view_audio_source)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -4082,6 +4098,16 @@ def self_test():
     assert flagged == [1, 2], flagged
     assert not list(tween_manual_update(manual, {1}, "src/game/Assets/Code/Tests/PlayMode/BoardTests.cs")), "Tests stay out"
     print("tween-manual-update self-test ok")
+    sources = ["[field: SerializeField] private AudioSource VoiceSource { get; set; }",
+               "[SerializeField] private AudioSource _voiceSource;",
+               "public AudioSource VoiceSource;",
+               "private AudioSource _voiceSource;",
+               "public AudioSource PlayGlobalSound(AudioClip clip)",
+               "[field: SerializeField] private VideoPlayer Player { get; set; }"]
+    flagged = [number for number, _ in view_audio_source(sources, set(range(1, len(sources) + 1)), animator_path)]
+    assert flagged == [1, 2, 3], flagged
+    assert not list(view_audio_source(sources, {1}, "src/game/Assets/Code/Tests/PlayMode/MascotTests.cs")), "Tests stay out"
+    print("view-audio-source self-test ok")
     plugin = ["public class CurtainProgressFill : MonoBehaviour",
               "public interface IIntroCurtainService",
               "public class NativeIntroCurtainService : IIntroCurtainService"]
