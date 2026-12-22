@@ -1567,6 +1567,47 @@ def unread_internal(cwd):
     return found
 
 
+PRIVATE_FIELD = re.compile(r"^[ \t]+private\s+(?!(?:static|const|event|FirebaseApp)\b)(?:readonly\s+)?[\w.]+(?:<[^;=(){}]*>)?(?:\[,*\])*\??\s+"
+                           r"(_\w+)\s*(?P<end>;|=(?![=>]))", re.M)
+
+
+CSHARP_COMMENT = re.compile(r'(?P<literal>"{3,}[\s\S]*?"{3,}|@"(?:""|[^"])*"|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\')'
+                            r'|//[^\n]*|/\*[\s\S]*?\*/')
+
+
+def unread_private_fields(source):
+    # Строки остаются: поле может читаться только внутри интерполяции, $"{_screenProvider.Width}".
+    text = CSHARP_COMMENT.sub(lambda match: match.group("literal") or re.sub(r"[^\n]", " ", match.group()), source)
+    if re.search(r"\bpartial\s+(?:class|struct)\b", text):
+        return {}
+
+    fields = {}
+    for match in PRIVATE_FIELD.finditer(text):
+        name = match.group(1)
+        mentions = len(re.findall(rf"\b{name}\b", text))
+        writes = len(re.findall(rf"\b{name}\s*=(?![=>])", text))
+        declaration = 1 if match.group("end") == ";" else 0
+        if mentions == writes + declaration and not text[:match.start()].rstrip().endswith("]"):
+            fields[name] = text.count("\n", 0, match.start(1)) + 1
+    return fields
+
+
+def unread_private_field(cwd):
+    # CODE_STYLE.md, «Методы»: вместе с последним чтением зависимости уходят её поле и параметр. Проверяются только поля,
+    # которые остались без чтения этим коммитом: прежние находки и строки вливаемой ветки не мешают. FirebaseApp держат
+    # полем нарочно, по документации Firebase.
+    found = []
+    bases = [base for base in ("HEAD", merge_head(cwd)) if base]
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).splitlines():
+        if not path.endswith(".cs") or "Assets/Code/" not in path or any(part in path for part in CODE_EXCLUDES):
+            continue
+        unread = unread_private_fields(run(["git", "show", f":{path}"], cwd))
+        known = {name for base in bases if unread for name in unread_private_fields(run(["git", "show", f"{base}:{path}"], cwd))}
+        found += [f"{path}:{number}: поле {name} получает значение, но его никто не читает: удали его вместе с параметром "
+                  "и привязкой, которые держались ради него" for name, number in unread.items() if name not in known]
+    return found
+
+
 ENUM_DECLARATION = re.compile(r"^[ \t]*(?:\[[^\]\n]*\]\s*)*(?:(?:public|internal)\s+)?enum\s+(\w+)", re.M)
 NAMESPACE_HEAD = re.compile(r"\bnamespace\s+[\w.]+\s*$")
 TYPED_MEMBER = re.compile(r"(?:^|[{;])[ \t]*(?:\[[^\]\n]*\]\s*)*(?:(?:public|private|protected|internal)\s+)+" + MEMBER_MODIFIERS
@@ -2714,7 +2755,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3326,6 +3367,46 @@ def self_test():
         stage("Assets/GoogleMobileAds/Editor/Utils.cs", "class Utils\n{\n    internal const string AndroidPluginsDir = \"Assets\";\n}\n")
         assert all("GoogleMobileAds" not in problem for problem in unread_internal(cwd)), "Vendor SDK code is not ours"
     print("unread-internal self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(path, source):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            git("add", "--", path)
+
+        curtain = "Assets/Code/Infrastructure/Curtain/CurtainAnimator.cs"
+        animator = ("public class CurtainAnimator : MonoBehaviour\n{\n    [SerializeField]\n    private Animator _view;\n"
+                    "    private IAudioService _audioService;\n    private FirebaseApp _app;\n    private Task _loading;\n    private bool _isShowing = true;\n\n"
+                    "    private void Construct(IAudioService audioService) =>\n        _audioService = audioService;\n\n"
+                    "    public void Show()\n    {\n        _app = FirebaseApp.Default;\n        _loading = Load();\n        if (_isShowing)\n"
+                    "            _audioService.Play(\"_audioService\");\n    }\n}\n")
+        git("init", "-q")
+        stage(curtain, animator)
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+            "commit", "-qm", "Fixture")
+        silent = animator.replace('_audioService.Play("_audioService");', 'Log("//"); // _audioService /* */')
+        stage(curtain, silent)
+        problems = unread_private_field(cwd)
+        assert len(problems) == 1 and "_audioService" in problems[0] and ":5:" in problems[0], problems
+        stage(curtain, silent.replace('Log("//")', 'Log($"Volume: {_audioService.Volume}")'))
+        assert not unread_private_field(cwd), "An interpolated string reads the field"
+        stage(curtain, silent.replace("public class", "public partial class"))
+        assert not unread_private_field(cwd), "Another part of the class may read the field"
+        stage(curtain, animator.replace("if (_isShowing)", "if (_isShowing == true)"))
+        assert not unread_private_field(cwd), "The field that was unread before this commit is not its problem"
+        stage(curtain, animator.replace("_isShowing = true", "_isShowing").replace("if (_isShowing)", "_isShowing = true;"))
+        assert len(unread_private_field(cwd)) == 1, "FirebaseApp is held on purpose"
+        stage(curtain, silent.replace("    private IAudioService _audioService;\n", "").replace("_audioService = audioService", "Log()"))
+        assert not unread_private_field(cwd)
+        stage("Assets/Code/Meta/Shop/ShopService.cs", "public class ShopService\n{\n    private readonly IShop _shop;\n    private int _count;\n\n"
+              "    public ShopService(IShop shop) =>\n        _shop = shop;\n\n    public void Add() =>\n        Raise(ref _count);\n}\n")
+        problems = unread_private_field(cwd)
+        assert len(problems) == 1 and "_shop " in problems[0], problems
+    print("unread-private-field self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):

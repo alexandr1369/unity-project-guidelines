@@ -146,22 +146,22 @@ class HookTests(unittest.TestCase):
                  "commit", "-qm", "Добавил фикстуру")
         source = '''public class VictoryDialogue
 {
-    private string _regular = "https://example.invalid/ /* text */";
-    private string _escaped = "quote: \\" // text";
-    private string _verbatim = @"C:\\data
+    protected string _regular = "https://example.invalid/ /* text */";
+    protected string _escaped = "quote: \\" // text";
+    protected string _verbatim = @"C:\\data
 /* text */ ""quoted""";
-    private string _raw = """
+    protected string _raw = """
 // text
 /* more text */
 """;
-    private string _interpolated = $"{Format("https://example.invalid/")} /* text */";
-    private string _verbatimInterpolated = $@"{Format(@"https://example.invalid/")} // text";
-    private string _rawInterpolated = $$"""
+    protected string _interpolated = $"{Format("https://example.invalid/")} /* text */";
+    protected string _verbatimInterpolated = $@"{Format(@"https://example.invalid/")} // text";
+    protected string _rawInterpolated = $$"""
 {{Format("https://example.invalid/")}}
 // text
 """;
-    private string _format = $"{3:http://example.invalid/}";
-    private char _quote = '"';
+    protected string _format = $"{3:http://example.invalid/}";
+    protected char _quote = '"';
 }
 '''
         self.stage(source, PRODUCTION_FILE)
