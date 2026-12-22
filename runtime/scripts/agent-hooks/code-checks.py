@@ -2363,6 +2363,46 @@ def one_line_wrapper(lines, added, path):
             yield method["declaration"], f"{method['name']} — однострочный метод с одним вызовом (строка {call}): пиши вызов на месте"
 
 
+LIFECYCLE_METHODS = {"Initialize", "SubscribeUpdates", "Start", "OnEnable", "CleanUp", "OnDestroy", "OnDisable", "Dispose"}
+SUBSCRIPTION = re.compile(r"^[ \t]*(?P<event>[\w.\[\]()]+)[ \t]*(?P<sign>[+-])=[ \t]*(?P<handler>\w+);", re.M)
+
+
+def split_lifecycle_pair(lines, added, path):
+    # CODE_STYLE.md, «Методы»: подготовка и снятие читаются парой. Если снятие написано прямо в методе жизненного цикла,
+    # подготовка тоже пишется прямо в нём, а не в методе с одним вызовом, и наоборот.
+    if any(part in f"/{path}" for part in CODE_EXCLUDES):
+        return
+    text = blank_literals("\n".join(lines))
+    spans = list(method_spans(text))
+    names = Counter(method["name"] for method in spans)
+    direct, helped = defaultdict(set), defaultdict(list)
+    for method in spans:
+        subscriptions = {(found["event"], found["handler"], found["sign"]) for found in SUBSCRIPTION.finditer(method["body"])}
+        if method["name"] in LIFECYCLE_METHODS:
+            for event, handler, sign in subscriptions:
+                direct[event, handler, sign].add(method["name"])
+            continue
+
+        if "private" not in method["modifiers"] or method["type"] != "void" or names[method["name"]] > 1 or BRANCHING.search(method["body"]):
+            continue
+
+        uses = [use.start() for use in re.finditer(rf"\b{method['name']}\b", text) if text.count("\n", 0, use.start()) + 1 != method["declaration"]]
+        if len(uses) != 1 or not re.match(rf"{method['name']}\s*\(", text[uses[0]:]):
+            continue
+
+        call = text.count("\n", 0, uses[0]) + 1
+        caller = next((owner for owner in spans if owner["name"] in LIFECYCLE_METHODS and owner["declaration"] < call < owner["closing"]), None)
+        if caller and (call in added or added.intersection(range(method["declaration"], method["closing"] + 1))):
+            helped[method["declaration"], method["name"], caller["name"]].extend(subscriptions)
+    for (declaration, name, caller), subscriptions in helped.items():
+        for event, handler, sign in sorted(subscriptions):
+            pair = direct.get((event, handler, "-" if sign == "+" else "+"))
+            if pair:
+                yield declaration, (f"{name} вызывается один раз из {caller}, а пара к {event} {sign}= {handler} написана прямо в "
+                                    f"{sorted(pair)[0]}: пиши эти строки в теле {caller}, чтобы подготовка и снятие читались рядом")
+                break
+
+
 CONDITION_HEAD = re.compile(r"^[ \t]*(?:\}\s*)?(?P<head>(?:else\s+)?(?:if|while))\s*\(", re.M)
 BOOL_RELAY = re.compile(r"^[ \t]*bool\s+(?P<name>\w+)\s*=\s*(?P<value>[^;{}]+);[ \t]*\n[ \t]*(?P<head>if)\s*\(\s*(?P<negation>!?)\s*(?P=name)\s*\)", re.M)
 STATEMENT_KEYWORD = re.compile(r"(?:if|else|for|foreach|while|do|switch|using|lock|fixed|try|catch|finally|case|default|checked|unchecked|get|set)\b")
@@ -2451,7 +2491,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment, component_transform)
-PATH_CHECKS = (refresh_method_name, update_toggle_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper,
+PATH_CHECKS = (refresh_method_name, update_toggle_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, tween_insert_callback, system_collection_field, switch_arm_empty)
@@ -4089,6 +4129,45 @@ public void Execute()
         stage("Assets/Code/Meta/Notifications/NotificationPanel.cs", "using Vendor.Push;\n")
         assert not sibling_module(cwd), "The SDK is already used in the project"
     print("sibling-module self-test ok")
+
+    cutscene = """public class SlotCutscene : MonoBehaviour
+{
+    public void Initialize()
+    {
+        ShowClouds();
+        SetUpVideo();
+    }
+
+    public void CleanUp()
+    {
+        Player.frameReady -= OnFrameReady;
+        Player.Stop();
+    }
+
+    private void SetUpVideo()
+    {
+        Player.targetTexture = _texture;
+        Player.frameReady += OnFrameReady;
+    }
+
+    private void OnFrameReady(VideoPlayer player, long frame)
+    {
+        Player.frameReady -= OnFrameReady;
+        Image.enabled = true;
+    }
+}
+"""
+    pair_path = "src/game/Assets/Code/Cutscenes/SlotCutscene.cs"
+    whole = set(range(1, 40))
+    assert [number for number, _ in split_lifecycle_pair(cutscene.split("\n"), whole, pair_path)] == [15]
+    assert not list(split_lifecycle_pair(cutscene.split("\n"), {5}, pair_path)), "Untouched helpers are left to the audit"
+    inlined = cutscene.replace("        SetUpVideo();\n", "        Player.frameReady += OnFrameReady;\n")
+    assert not list(split_lifecycle_pair(inlined.split("\n"), whole, pair_path)), "Both halves written in place pass"
+    paired = cutscene.replace("        Player.frameReady -= OnFrameReady;\n        Player.Stop();\n    }\n",
+                              "        CleanUpVideo();\n    }\n\n    private void CleanUpVideo()\n    {\n"
+                              "        Player.frameReady -= OnFrameReady;\n        Player.Stop();\n    }\n", 1)
+    assert not list(split_lifecycle_pair(paired.split("\n"), whole, pair_path)), "Both halves in helpers read as a pair"
+    print("split-lifecycle-pair self-test ok")
 
 
 if __name__ == "__main__":
