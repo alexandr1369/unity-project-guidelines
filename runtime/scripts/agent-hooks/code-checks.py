@@ -2616,21 +2616,31 @@ def camel_words(name):
     return re.findall(r"[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]?[a-z]+|\d+", name)
 
 
-def approved_words_path(cwd):
-    return os.path.join(cwd, run(["git", "rev-parse", "--git-common-dir"], cwd).strip(), "approved-type-words.json")
+def approvals_path(cwd, kind):
+    return os.path.join(cwd, run(["git", "rev-parse", "--git-common-dir"], cwd).strip(), f"approved-{kind}.json")
+
+
+def approvals(cwd, kind):
+    try:
+        return json.load(open(approvals_path(cwd, kind), encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
 
 
 def approved_words(cwd):
-    try:
-        return set(json.load(open(approved_words_path(cwd), encoding="utf-8")))
-    except (OSError, ValueError):
-        return set()
+    return set(approvals(cwd, "type-words"))
 
 
 def approve_words(words, cwd):
     approved = approved_words(cwd) | {stem(word) for word in words}
-    json.dump(sorted(approved), open(approved_words_path(cwd), "w", encoding="utf-8"), indent=1)
+    json.dump(sorted(approved), open(approvals_path(cwd, "type-words"), "w", encoding="utf-8"), indent=1)
     print("Одобрены слова: " + ", ".join(words))
+
+
+def approve_saved(name, reason, cwd):
+    approved = dict(approvals(cwd, "saved-data")) | {name: reason}
+    json.dump(approved, open(approvals_path(cwd, "saved-data"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"Записано, почему {name} хранится в сейве: {reason}")
 
 
 def new_type_words(cwd):
@@ -2659,6 +2669,61 @@ def new_type_words(cwd):
                              f"его SDK, MonoBehaviour или того, что видит игрок. Источник нашёлся — одобри сам из папки проекта: "
                              f"`python3 -B {shlex.quote(os.path.realpath(__file__))} --approve-word {' '.join(words)}`, "
                              f"нет — переименуй. Владельца об отдельном слове не спрашивай")
+    return found
+
+
+SAVED_COMPONENT = re.compile(r"\bclass\s+(\w+)\s*:\s*ISavedComponent\b")
+SAVED_FIELD = re.compile(r"\s*(?:\[[^\]]*\]\s*)*public\s+(?!(?:const|static|event|class|struct|enum|delegate)\b)"
+                         r"[\w<>?,\[\]. ]+?\s+(\w+)\s*(?:[;{]|=(?!>))")
+
+
+def saved_fields(source):
+    # Имя поля данных прогресса и его ключ в сейве: под тем же ключом лежит то же данное, как бы поле ни называлось.
+    fields = {}
+    for number, line in enumerate(source.split("\n"), 1):
+        match = SAVED_FIELD.match(line)
+        if match and not re.search(r"\b(?:JsonIgnore|NonSerialized)\b", line):
+            key = re.search(r'JsonProperty\("([^"]+)"', line)
+            fields[number] = (match.group(1), key.group(1) if key else match.group(1))
+    return fields
+
+
+def saved_data(cwd):
+    # ARCHITECTURE_GUIDELINES.md, «Сохранение состояния сущностей»: новое данное в сейве заводят, только когда видимое игроку
+    # не выводится из уже сохранённого. Новый класс данных проверяется там, где на него ссылается поле или компонент сейва.
+    revisions = [revision for revision in ("HEAD", "MERGE_HEAD", "refs/remotes/origin/HEAD")
+                 if run(["git", "rev-parse", "-q", "--verify", revision], cwd).strip()]
+    if "HEAD" not in revisions:
+        return []
+    saved = "\n".join(run(["git", "grep", "-h", "ISavedComponent", revision, "--", "*.cs"], cwd) for revision in revisions)
+    saved_components = dict.fromkeys(SAVED_COMPONENT.findall(saved))
+    approved = approvals(cwd, "saved-data")
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).split():
+        if not path.endswith(".cs") or any(part in path for part in ("/Generated/", "/Tests/", "/Editor/")):
+            continue
+        source = run(["git", "show", f":{path}"], cwd)
+        lines = source.split("\n")
+        added = added_lines(cwd, path)
+        previous = [run(["git", "show", f"{revision}:{path}"], cwd) for revision in revisions]
+        new = {}
+        for number in added:
+            component = number <= len(lines) and SAVED_COMPONENT.search(lines[number - 1])
+            if component and component.group(1) not in saved_components:
+                nearby = dict.fromkeys(name for old in previous for name in SAVED_COMPONENT.findall(old))
+                new[number] = component.group(1), nearby or saved_components
+        if "/Progress/Data/" in path and any(previous):
+            known = {name: key for old in previous for name, key in saved_fields(old).values()}
+            for number, (name, key) in saved_fields(source).items():
+                if number in added and name not in known and key not in known.values():
+                    new[number] = name, known
+        for number, (name, nearby) in sorted(new.items()):
+            if name not in approved:
+                found.append(f"{path}:{number}: новое данное в сейве {name}. Рядом уже сохраняется: {', '.join(nearby) or 'ничего'}. "
+                             f"Скажи одной фразой, что видит игрок, и выведи это из уже сохранённого: вывелось — данное не заводи. "
+                             f"Не выводится — запиши почему из папки проекта: `python3 -B {shlex.quote(os.path.realpath(__file__))} "
+                             f"--approve-saved {name} \"игрок видит …, не выводится, потому что …\"` и назови его владельцу одной строкой. "
+                             f"Просьба карточки ГД — не причина")
     return found
 
 
@@ -2766,7 +2831,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + saved_data(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3507,6 +3572,47 @@ def self_test():
         flagged = sorted(problem.split(": имя ")[1].split()[0] for problem in problems)
         assert flagged == ["booster", "prefab", "purchase", "staticData"], problems
     print("type-head-word self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(path, source):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            git("add", "--", path)
+
+        progress = "src/game/Assets/Code/Meta/LevelProgress/LevelProgressComponents.cs"
+        entities = "src/game/Assets/Code/Progress/Data/EntitiesData.cs"
+        deals = "    [Meta] public class LevelAttemptDeals : ISavedComponent { public int Value; }\n"
+        board = '    [JsonProperty("pds")] public List<BoardSlotSnapshot> PreDealBoardSlotSnapshots;\n'
+        git("init", "-q")
+        stage(progress, deals)
+        stage(entities, board)
+        assert not saved_data(cwd), "The first commit has nothing to derive from"
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+            "commit", "-qm", "Fixture")
+        stage(progress, deals + "    [Meta] public class ObstacleIntroDealt : ISavedComponent { public List<int> Value; }\n")
+        found = saved_data(cwd)
+        assert len(found) == 1 and "LevelAttemptDeals" in found[0], "The stop shows what is already saved next to the new data"
+        approve_saved("ObstacleIntroDealt", "the player sees it and nothing saved tells it", cwd)
+        assert not saved_data(cwd), "A recorded reason lets the new data in"
+        stage(progress, deals.replace("int", "long") + "    [Meta] public class ObstacleHint : IComponent { }\n")
+        assert not saved_data(cwd), "Changing saved data and adding a component outside the save are not new data"
+        stage("src/game/Assets/Code/Meta/LevelAttempt/LevelAttemptComponents.cs", deals)
+        stage(progress, "")
+        assert not saved_data(cwd), "Moving a component keeps the data"
+        stage(entities, board.replace("PreDealBoardSlotSnapshots", "BoardBeforeDeal"))
+        assert not saved_data(cwd), "The same key under a new name is the same data"
+        stage(entities, board + "    [JsonIgnore] public int Shown;\n    public int Count => 1;\n    public void Clear()\n    {\n    }\n")
+        assert not saved_data(cwd), "Only what goes to the save counts"
+        stage("src/game/Assets/Code/Progress/Data/MoveSnapshot.cs", "    public class MoveSnapshot\n    {\n        public int Coins;\n    }\n")
+        assert not saved_data(cwd), "A data class nothing refers to is not in the save yet"
+        stage(entities, board + '    [JsonProperty("lds")] public List<int> LastMoveDealSlots = new();\n    public int Moves { get; set; }\n')
+        found = saved_data(cwd)
+        assert ["LastMoveDealSlots" in found[0], "Moves" in found[1], "PreDealBoardSlotSnapshots" in found[1]] == [True] * 3, found
+    print("saved-data self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
@@ -4360,5 +4466,7 @@ if __name__ == "__main__":
         self_test()
     elif len(sys.argv) > 2 and sys.argv[1] == "--approve-word":
         approve_words(sys.argv[2:], os.getcwd())
+    elif len(sys.argv) == 4 and sys.argv[1] == "--approve-saved":
+        approve_saved(sys.argv[2], sys.argv[3], os.getcwd())
     else:
         print("\n".join(violations(sys.argv[1] if len(sys.argv) > 1 else ".")))

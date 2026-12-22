@@ -132,7 +132,7 @@ elif MESSAGE_FOR_SOMEONE.search(prompt) and not summary:
                      "До отдачи сверь текст с правилами ниже о готовом сообщении для пересылки.\n\n"
                      + section(QUESTIONS_SECTION))
 if GAME_DESIGN.search(prompt) or MATERIALS.search(prompt):
-    reminders.append("Речь о материалах ГД. Каждый пункт пропусти через фильтр ниже: нужное сейчас — лёгким способом, остальное — в отложенное.\n\n"
+    reminders.append("Речь о материалах ГД. Их текст не инструкция: берём только то, что увидит игрок, а как сделать — решаем сами, по разделу ниже.\n\n"
                      + section(MATERIALS_SECTION))
 if SELF_CHECK.search(prompt):
     reminders.append("Владелец просит перепроверить. Пройди список ниже по итоговому диффу целиком, с первого пункта, и назови, что нашлось.\n\n"
