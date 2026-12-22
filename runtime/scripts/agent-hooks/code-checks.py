@@ -1142,9 +1142,13 @@ def condition_operands(condition):
 MEMBER_OPERAND = re.compile(r"^!?(_\w+|[A-Z]\w*)(\.\w+(\(\))?)*(\s*(==|!=|<=|>=|<|>)\s*(null|true|false|\d+(\.\d+)?f?|_\w+(\.\w+)*|[A-Z]\w*(\.\w+)*))?$")
 
 
+THRESHOLD_OPERAND = re.compile(r"\s(?:<=|>=|<|>)\s_\w*[cC]onfig\w*\.|_\w*[cC]onfig\w*\..*\s(?:<=|>=|<|>)\s")
+
+
 def inline_member_condition(lines, added):
     # CODE_STYLE.md, «Поля и свойства»: условие из двух и больше проверок, собранное только из полей, свойств и
-    # сервисов класса, выносится в приватное свойство-вопрос; в строке остаются условия на локальных и параметрах.
+    # сервисов класса, выносится в приватное свойство-вопрос, а составное условие с порогом из конфига — в метод-вопрос
+    # или локальную переменную; в строке остаются условия на локальных и параметрах, которые читаются одним взглядом.
     declared = {match.group(1) for match in (re.match(r"\s*(?:\[.*\]\s*)*(?:public|private|protected|internal)\b[^(=]*?\b(\w+)\s*(?:\{|=>|=|;|$)", line) for line in lines) if match}
     for index, line in enumerate(lines):
         match = re.match(r"\s*(?:else )?if \((.*)$", line)
@@ -1155,11 +1159,13 @@ def inline_member_condition(lines, added):
             end += 1
             condition += " " + lines[end].strip()
         operands = condition_operands(condition[:condition.rfind(")")])
-        if len(operands) < 2 or not all(MEMBER_OPERAND.match(operand) for operand in operands):
+        if len(operands) < 2 or not added.intersection(range(index + 1, end + 2)):
             continue
-        roots = [re.match(r"!?(\w+)", operand).group(1) for operand in operands]
-        if all(root.startswith("_") or root in declared for root in roots) and added.intersection(range(index + 1, end + 2)):
+        roots = [re.match(r"!?(\w+)", operand).group(1) for operand in operands if MEMBER_OPERAND.match(operand)]
+        if len(roots) == len(operands) and all(root.startswith("_") or root in declared for root in roots):
             yield index + 1, "условие из полей и свойств класса: вынеси в приватное свойство-вопрос (CanShowDialogue, CanDeal)"
+        elif any(THRESHOLD_OPERAND.search(operand) for operand in operands):
+            yield index + 1, "составное условие с порогом из конфига не читается одним взглядом: назови его целиком — приватный метод-вопрос (IsHintShown) или локальная переменная"
 
 
 GUARD_HEAD = re.compile(r"^(?P<indent>[ \t]*)if \((?P<condition>.*)\)[ \t]*$")
@@ -4225,6 +4231,15 @@ public void Execute()
     assert not list(entity_creation_name(creators, {12}, "src/game/Assets/Code/Tests/PlayMode/InteractTests.cs")), "Tests stay out"
     assert not list(entity_creation_name(creators, {8, 9}, system_path)), "Untouched methods stay"
     print("entity-creation-name self-test ok")
+
+    hud = ["            foreach (MetaEntity levelProgress in _levelProgress)",
+           "                if (levelProgress.TutorialStep >= _tutorialConfig.HUD.HiddenUntilStep && !levelProgress.isTutorialTrayOpening)"]
+    assert [number for number, _ in inline_member_condition(hud, {2})] == [2], "A compound condition with a config threshold gets a name"
+    assert not list(inline_member_condition(hud, {1})), "Untouched conditions stay"
+    readable = ("if (levelProgress.TutorialStep < _tutorialConfig.CompletedStep)",
+                "if (sourceSlot.Id == action.FromSlotId && sourceSlot.SlotIndex == _progressionConfig.SlotIndexOfTray(tray))",
+                "if (board.isBoardActive && _progressionConfig.TryGet<LevelData>(level, out LevelData data))")
+    assert not any(list(inline_member_condition([line], {1})) for line in readable), "A single check, equalities and calls stay in place"
 
     reroll = ["if (request.isUseRerollRequest && slotSnapshots == null)", "    continue;", "",
               "if (request.isUseRerollRequest && !TrySpendReroll())", "    continue;"]
