@@ -253,6 +253,17 @@ def component_value_initializer(lines, added):
             yield number, "у поля Value компонента инициализатор: убери, значение приходит через Add/Replace"
 
 
+def progress_data_default(lines, added, path=""):
+    # ARCHITECTURE_GUIDELINES.md, «Сохранение состояния сущностей»: начальное значение поля ProgressData ставит создание прогресса нового
+    # игрока из конфига. Пустая коллекция или вложенные данные через new() — не значение.
+    if "/Progress/Data/" not in path:
+        return
+    for number in sorted(added):
+        if number <= len(lines) and re.match(
+                r"\s*(?:\[[^\]]*\]\s*)*public\s+(?!const\b|static\b|event\b)[\w<>?,\[\]. ]+?\s+\w+\s*(?:\{[^}]*\}\s*)?=(?![=>]|\s*(?:new|null)\b)", lines[number - 1]):
+            yield number, "значение по умолчанию в данных прогресса: ставь его из конфига там, где создаётся прогресс нового игрока"
+
+
 def component_transform(lines, added):
     # OPTIONAL_ENTITAS.md, «Граница с MonoBehaviour»: Transform в компоненте — точка, которая едет с view сущности (имя …Point,
     # …Points), или собственный view сущности. Неподвижную точку registrar кладёт Vector3.
@@ -2584,7 +2595,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment, component_transform)
-PATH_CHECKS = (refresh_method_name, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
+PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty)
@@ -3889,6 +3900,21 @@ def self_test():
     assert flagged == [1, 2, 3, 4, 5, 11], flagged
     assert not list(purchase_word(purchase_lines, every_line, "src/game/Assets/Plugins/Store/Store.cs")), "SDK code stays out"
     print("purchase-word self-test ok")
+
+    progress_lines = ["[JsonProperty(\"t\")] public bool TurnedOn = true;",
+                      "public int Launches { get; set; } = 1;",
+                      "public string Language = \"en\";",
+                      "[JsonProperty(\"bss\")] public List<BoardSlotSnapshot> LevelStartBoardSlotSnapshots = new();",
+                      "public EntitiesData EntitiesData = new EntitiesData();",
+                      "public bool IsFull => Count == Capacity;",
+                      "public const int NO_CAPACITY = -1;",
+                      "public List<int> LastMoveDealSlots = null;",
+                      "public void Add(int count = 1)"]
+    every_line = set(range(1, len(progress_lines) + 1))
+    flagged = [number for number, _ in progress_data_default(progress_lines, every_line, "src/game/Assets/Code/Progress/Data/ProgressData.cs")]
+    assert flagged == [1, 2, 3], flagged
+    assert not list(progress_data_default(progress_lines, every_line, "src/game/Assets/Code/Gameplay/Deal/DealConfig.cs")), "only progress data"
+    print("progress-data-default self-test ok")
 
     animator_path = "src/game/Assets/Code/Gameplay/Coins/CoinAnimator.cs"
     fractions = ["float swingDuration = ShakeDuration * 0.375f;",
