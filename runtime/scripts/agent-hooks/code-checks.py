@@ -684,6 +684,20 @@ def update_toggle_name(lines, added, path=""):
             yield number, f"{match[1]} переключает вид по bool: пиши пару Show…/Hide… без параметра, выбор между ними — у вызывающего"
 
 
+CONDITION_THRESHOLD = re.compile(
+    r"\bbool\s+(?P<flag>(?:Is|Has|Can)\w*Min(?=[A-Z])\w*)|^\s*(?P<member>(?:Is|Has|Can)\w*Min(?=[A-Z])\w*)\s*(?:=\s*-?\w+\s*)?,?\s*$")
+
+
+def condition_threshold_name(lines, added, path=""):
+    # CODE_STYLE.md, «Типы»: условие — флаг, свойство-вопрос, значение enum — называют ситуацией в игре, которую оно
+    # проверяет. Min в имени — это порог из его формулы: у порога своё имя, а условие по нему не прочитать.
+    for number in sorted(added):
+        match = CONDITION_THRESHOLD.search(lines[number - 1]) if number <= len(lines) else None
+        if match:
+            yield number, (f"{match['flag'] or match['member']} — условие, названное порогом: назови ситуацию в игре, "
+                           "которую оно проверяет, словами того, что видит игрок")
+
+
 DURATION_FRACTION = re.compile(r"\b[A-Za-z_]\w*Duration\s*\*\s*\d*\.\d+f?\b|(?<![\w.])\d*\.\d+f?\s*\*\s*[A-Za-z_]\w*Duration\b")
 
 
@@ -2515,7 +2529,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment, component_transform)
-PATH_CHECKS = (refresh_method_name, update_toggle_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
+PATH_CHECKS = (refresh_method_name, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, tween_insert_callback, system_collection_field, switch_arm_empty)
@@ -2853,6 +2867,13 @@ def self_test():
     assert not any(list(update_toggle_name([line], {1}, "Assets/Code/View.cs")) for line in kept), "Data redraws and Show/Hide stay"
     assert not list(update_toggle_name([toggles[0]], {2}, "Assets/Code/View.cs")), "Untouched lines stay outside the change"
     print("update-toggle self-test ok")
+    thresholds = ["        HasMinMergeProgressAfterTutorial = 1,", "        private bool HasMinProgress =>", "        public bool CanStartAtMinLevel;"]
+    assert all(list(condition_threshold_name([line], {1}, "Assets/Code/Condition.cs")) for line in thresholds), "A condition is named by its situation"
+    situations = ["        HasMissingHeart = 2,", "        private bool IsMaxLevel =>", "        public float MinProgressToForceBuild;",
+                  "        public bool HasMinutesLeft;", "        Always = 0,"]
+    assert not any(list(condition_threshold_name([line], {1}, "Assets/Code/Condition.cs")) for line in situations), "Situations and thresholds stay"
+    assert not list(condition_threshold_name([thresholds[0]], {2}, "Assets/Code/Condition.cs")), "Untouched lines stay outside the change"
+    print("condition-threshold-name self-test ok")
 
     group_usage = ["private readonly IGroup<GameEntity> _boardChangeAnimations;",
                    "private bool HasBoardChange => _boardChangeAnimations.count > 0;",
