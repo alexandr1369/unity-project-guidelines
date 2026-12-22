@@ -89,7 +89,10 @@ Firebase, IAP и deep links не задеты.
 ├─ системный splash screen ──────────── рисует ОС: иконка на windowSplashScreenBackground.
 │                                       Отключить нельзя, длительность = старт процесса
 │
-├─ onActivityCreated → NativeCurtain.show(activity)
+├─ onActivityCreated ────────────────── только отметка, что шторка нужна: дальше Unity
+│                                       вызывает setContentView и убирает всё, что было
+│
+├─ onActivityStarted → NativeCurtain.ensureAttached(activity)
 │  └─ CurtainView добавляется через addContentView, поверх контента
 │     └─ поток CurtainChips рисует в SurfaceView ──────────┐
 │        (lockCanvas / unlockCanvasAndPost)                │
@@ -242,10 +245,19 @@ Unity-шторка проекта — префаб, клипы и проигры
 успевает подписаться на `ActivityLifecycleCallbacks` до старта Unity-активити. Дальше:
 
 ```
-onActivityCreated → NativeCurtain.show(activity)
-onActivityStarted → NativeCurtain.ensureAttached(...)
-onActivityResumed → NativeCurtain.ensureAttached(...)
+onActivityCreated → NativeCurtain.requestShow()       отметка, что шторка нужна
+onActivityStarted → NativeCurtain.ensureAttached(...)  создаёт шторку
+onActivityResumed → NativeCurtain.ensureAttached(...)  шторка на месте, ничего не делает
 ```
+
+Шторку создают после того, как движок поставил свой экран. Unity вызывает `setContentView` в
+`onCreate`, и он убирает всё, что добавили раньше. Шторка из `onActivityCreated` поэтому
+пропадала, а каждое новое создание заново читает разметку, клипы и картинки на UI-потоке, как
+раз когда игрок ждёт запуска. На месте ли шторка, проверяют по родителю, а не по
+`isAttachedToWindow()`: до первого кадра окна у Activity ещё нет, готовая шторка выглядит
+оторванной и создаётся ещё раз. Пример — МР 303 в coin-merge: за запуск шторка загружалась
+трижды, на Galaxy Tab A7 Lite первый кадр появлялся через 1,45 с, после правки — через 0,93 с.
+Копию плагина в другом проекте переводят на этот порядок при первой её правке.
 
 `ensureAttached` нужен, потому что Activity может пересоздаться, а шторка обязана пережить это.
 `releaseOwnedBy` отпускает шторку, когда владеющая Activity уничтожена.
@@ -657,7 +669,8 @@ adb logcat -s NativeCurtain:I CurtainView:I
 12. Планшеты проверять отдельным циклом на обеих платформах: Android tablet и iPad, системный
     экран до шторки, safe area, масштабирование на широких соотношениях сторон, поворот или
     изменение размера, прогресс и Terms.
-13. Запуск с устройством, повёрнутым в альбом: шторка обязана выйти в той же ориентации, что
+13. Android: за один запуск в логе `NativeCurtain` ровно одна строка `curtain attached`.
+14. Запуск с устройством, повёрнутым в альбом: шторка обязана выйти в той же ориентации, что
     и игра, и с тем же статус-баром. Проверять после любой правки ориентации в Player Settings.
 
 ## Что дальше
