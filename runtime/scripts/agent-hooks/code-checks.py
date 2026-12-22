@@ -774,6 +774,20 @@ def curtain_plugin_component(lines, added, path=""):
                            "то, что идёт за загрузкой, задаёт клип аниматора, плагин читает его при выгрузке")
 
 
+CURTAIN_PLUGIN_ASSET_PATH = re.compile(r'"Assets/(?!Plugins/CurtainForge/)')
+
+
+def curtain_plugin_asset_path(lines, added, path=""):
+    # INTRO_CURTAIN.md, «Граница проекта и плагина»: ассеты проекта плагин шторки знает только через CurtainDefinition.
+    # Путь к ним в коде плагина в следующем проекте ищет файлы прежней игры.
+    if "/Plugins/CurtainForge/" not in path:
+        return
+    for number in sorted(added):
+        if number <= len(lines) and CURTAIN_PLUGIN_ASSET_PATH.search(lines[number - 1]):
+            yield number, ("путь к ассету проекта в коде плагина шторки: префаб, шрифт, звук и спрайты "
+                           "указывают в ассете настроек CurtainDefinition")
+
+
 TWEEN_INSERT_CALLBACK = re.compile(r"^[ \t]*\.\s*InsertCallback\s*\(")
 
 
@@ -2532,7 +2546,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
 PATH_CHECKS = (refresh_method_name, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
-               curtain_plugin_component, tween_insert_callback, system_collection_field, switch_arm_empty)
+               curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -3858,6 +3872,14 @@ def self_test():
     project_path = "src/game/Assets/Code/Infrastructure/Curtain/Intro/CurtainIntroAnimator.cs"
     assert not list(curtain_plugin_component(plugin, {1}, project_path)), "project code stays out"
     print("curtain-plugin-component self-test ok")
+    paths = ['private const string TERMS_PAGE = "Assets/ResourcesRaw/Sprites/cont - terms/";',
+             'public string IOSBundlePath = "Assets/Plugins/CurtainForge/Native/iOS/CurtainIntro.bundle~";',
+             'string[] found = AssetDatabase.FindAssets("t:CurtainDefinition");']
+    editor_path = "src/game/Assets/Plugins/CurtainForge/Editor/Export/CurtainForgeBatch.cs"
+    flagged = [number for number, _ in curtain_plugin_asset_path(paths, {1, 2, 3}, editor_path)]
+    assert flagged == [1], flagged
+    assert not list(curtain_plugin_asset_path(paths, {1}, "src/game/Assets/Code/Editor/BoardExport.cs")), "project code stays out"
+    print("curtain-plugin-asset-path self-test ok")
     inserts = ["    .InsertCallback(delay + DealDuration, PlayHiddenCoinsCoverSway)",
                "    .AppendCallback(HiddenCoinsCoverAnimator.PlaySway)",
                "_confettiSequence.InsertCallback(delay, blastParticle.Play);",
