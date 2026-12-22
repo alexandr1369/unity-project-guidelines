@@ -1391,6 +1391,30 @@ def destructed_filter_problems(code, changed):
                            ". OPTIONAL_ENTITAS.md, «Системы»: пути нет — убери фильтр; путь есть, а хук его не видит, — покажи путь владельцу")
 
 
+def timer_up_problems(code, changed):
+    # OPTIONAL_ENTITAS.md, «Реквесты, очистка и финализаторы»: на один флаг-триггер реагирует одна система. Проверяется
+    # только ...TimerUp: запрос вторая система законно читает как блокирующий факт или ведёт второй шаг его обработки.
+    waiting, places = {}, []
+    for path, source in code.items():
+        if "TimerUp" not in source:
+            continue
+        text = blank_literals(source)
+        classes = class_spans(text, brace_blocks(text))
+        for match in re.finditer(r"\bGetGroup\s*\(", text):
+            close = closing(text, match.end() - 1)
+            owner = max((span for span in classes if span[1] < match.start() < span[2]), key=lambda span: span[1], default=None)
+            if not owner or not owner[0].endswith("System"):
+                continue
+            for component in matcher_components(text[match.end():close]):
+                if component.endswith("TimerUp"):
+                    waiting.setdefault(component, set()).add(owner[0])
+                    places.append((path, text.count("\n", 0, match.start()) + 1, text.count("\n", 0, close) + 1, component))
+    for path, start, end, component in places:
+        if len(waiting[component]) > 1 and changed.get(path, set()).intersection(range(start, end + 1)):
+            yield path, start, (f"{component} ждут несколько систем: {', '.join(sorted(waiting[component]))}. На один флаг реагирует одна система, "
+                                f"общую паузу держит условие готовности (OPTIONAL_ENTITAS.md, «Реквесты, очистка и финализаторы»)")
+
+
 def noneof_marker(cwd):
     changed = {path: added_lines(cwd, path) for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).split()
                if path.endswith(".cs") and not any(part in path for part in CODE_EXCLUDES)}
@@ -1404,7 +1428,7 @@ def noneof_marker(cwd):
         code[path] = run(["git", "show", f":{path}"], cwd)
     return [f"{path}:{number}: {message}" for path, number, message in
             [*noneof_problems(code, changed), *destructed_filter_problems(code, changed), *group_kind_problems(code, changed),
-              *record_component_problems(code, changed)]]
+              *record_component_problems(code, changed), *timer_up_problems(code, changed)]]
 
 
 def system_direct_save(cwd):
@@ -2995,6 +3019,17 @@ def self_test():
     assert "ReadSystem гасит обходом" in destructed(mark.replace("            request.isDestructed", "        {\n            Apply(request);\n            request.isDestructed")
                                                        .replace("= true;\n    }", "= true;\n        }\n    }"), "", ("ReadSystem",))[0]
     print("destructed-filter self-test ok")
+
+    def timer_up(first, second, component="PauseTimerUp", changed={7}):
+        system = "public class {0}System : IExecuteSystem\n{{\n    private readonly IGroup<GameEntity> _timers;\n\n    public {0}System(GameContext game)\n    {{\n        _timers = game.GetGroup(GameMatcher{1});\n    }}\n}}\n"
+        code = {"First.cs": system.format("First", first.format(component)), "Second.cs": system.format("Second", second.format(component))}
+        return [message for _, _, message in timer_up_problems(code, {"Second.cs": changed})]
+
+    assert "FirstSystem, SecondSystem" in timer_up(".{0}", ".AllOf(GameMatcher.PauseTimer, GameMatcher.{0})")[0]
+    assert not timer_up(".AllOf(GameMatcher.PauseTimer).NoneOf(GameMatcher.{0})", ".{0}"), "A tick system that skips finished timers does not wait for them"
+    assert not timer_up(".{0}", ".{0}", "PauseRequest"), "A request may block another system"
+    assert not timer_up(".{0}", ".{0}", changed={1}), "Untouched systems are not checked"
+    print("timer-up self-test ok")
 
     for base in ("DialogueBase", "Code.Gameplay.Dialogues.UI.DialogueBase", "ScreenBase", "BaseWindow"):
         for callback in ("Awake", "OnEnable", "Start", "Update", "LateUpdate", "FixedUpdate", "OnDisable", "OnDestroy", "OnUpdate"):
