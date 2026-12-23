@@ -1870,7 +1870,7 @@ UI_ROLE_COMPONENT = {role: component for component, role in UI_INTERACTIVE.items
 UI_ROLE_COMPONENT.update(image="Image", rawImage="RawImage", text="Text", mask="Mask")
 UI_NAME = re.compile(r"[A-Z][A-Za-z0-9]*_(screen|dialogue|container|item|button|toggle|slider|image|rawImage|particle|text"
                      r"|input|scroll|mask|point)")
-UnityNode = namedtuple("UnityNode", "name tag position father children rect classes raycast")
+UnityNode = namedtuple("UnityNode", "name tag position father children rect classes raycast visible press")
 
 
 def project_scripts(cwd):
@@ -1912,7 +1912,7 @@ def unity_nodes(text, scripts=None):
         transform, source = body(fid), body(go) if go in objects else ""
         tag = re.search(r"^  m_TagString: (.*)$", source, re.M)
         name = re.search(r"^  m_Name: (.*)$", source, re.M)
-        classes, raycast = [], []
+        classes, raycast, visible, press = [], [], False, None
         for component in re.findall(r"^  - component: \{fileID: (-?\d+)\}", source, re.M):
             kind = objects.get(component, ("0",))[0]
             if kind == "223":
@@ -1927,11 +1927,18 @@ def unity_nodes(text, scripts=None):
             if cls in ("Image", "RawImage", "Text") and re.search(r"^  m_RaycastTarget: 1$", body(component), re.M) \
                     and re.search(r"^  m_Enabled: 1$", body(component), re.M):
                 raycast.append(cls)
+            if cls == "Image" and re.search(r"^  m_Enabled: 1$", body(component), re.M) \
+                    and reference(body(component), "m_Sprite") != "0" \
+                    and not re.search(r"^  m_Color: .*\ba: 0\}$", body(component), re.M):
+                visible = True
+            if cls == "Button":
+                transition = re.search(r"^  m_Transition: (\d)$", body(component), re.M)
+                press = (transition.group(1) if transition else "1", owner.get(reference(body(component), "m_TargetGraphic")))
         father = reference(transform, "m_Father")
         nodes[go] = UnityNode(name.group(1).strip().strip("'\"") if name else "?", tag.group(1).strip() if tag else "",
                               objects[go][2] + name.start(1) if name else objects[fid][2], owner.get(father),
                               tuple(owner.get(child, child) for child in re.findall(r"^  - \{fileID: (-?\d+)\}$", transform, re.M)),
-                              objects[fid][0] == "224", tuple(sorted(classes)), tuple(sorted(raycast)))
+                              objects[fid][0] == "224", tuple(sorted(classes)), tuple(sorted(raycast)), visible, press)
     renames = {}
     for fid, (kind, _, start, end) in objects.items():
         if kind != "1001":
@@ -1953,6 +1960,9 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
     # «Паттерн окна» и «Паттерн скролла»: у окна с `MisstapCatcher_button` панель `Content_container/Background_image`
     # ловит тапы, иначе тап по пустому месту внутри закрывает окно. Контент скролла под маской — `Content_container`
     # с прозрачным `Image` и Raycast Target: без подложки список тянется только за кнопки.
+    # «Состояния кнопок»: на нажатие отвечает видимое тело кнопки. Обводка под телом и прозрачный приёмник тапа темнеют
+    # незаметно, переход None не отвечает совсем. Кнопка без спрайтов (catcher, чёрный фон «Нажмите, чтобы забрать») —
+    # не картинка, на которую нажимают, ей отвечать нечем.
     nodes, targets, renames = unity_nodes(text, scripts)
     previous = [unity_nodes(other, scripts) for other in previous_texts]
 
@@ -2022,6 +2032,17 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
                 and (nodes[contents[0]].name != "Content_container" or "Image" not in nodes[contents[0]].raycast):
             report(contents[0], "контент скролла — Content_container с прозрачным Image и Raycast Target: без подложки список "
                                 "тянется только за кнопки")
+
+    for go, node in nodes.items():
+        if not node.press or not ui(go) or any(same(node, old[0].get(go), ("press",)) for old in previous):
+            continue
+
+        transition, target = node.press
+        layers = [layer for layer in nodes if nodes[layer].visible and go in chain(layer)]
+        outline = target in layers and nodes[target].name == "Background_image" and named(nodes[target].father, "Body_image")
+        if layers and transition != "3" and (transition == "0" or target not in layers or outline):
+            report(go, "нажатия не видно: затемнение (Color Tint) ставится на тело кнопки `Body_image`, а не на обводку, "
+                       "прозрачный слой или None")
 
     siblings = defaultdict(list)
     for go, node in nodes.items():
@@ -4343,10 +4364,10 @@ public void Execute()
             parts.append(f"--- !u!224 &{go}1\nRectTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Children:"
                          + ("".join(f"\n  - {{fileID: {child}1}}" for child in children) if children else " []")
                          + f"\n  m_Father: {{fileID: {father + '1' if father else 0}}}\n")
-            for index, (cls, raycast, target) in enumerate(components):
+            for index, (cls, raycast, target, *extra) in enumerate(components):
                 parts.append(f"--- !u!114 &{go}{index + 2}\nMonoBehaviour:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: 1\n"
                              f"  m_Script: {{fileID: 11500000, guid: {guids[cls]}, type: 3}}\n  m_RaycastTarget: {raycast}\n"
-                             f"  m_TargetGraphic: {{fileID: {target}}}\n")
+                             f"  m_TargetGraphic: {{fileID: {target}}}\n" + "".join(extra))
         for fid, parent, name in instances:
             parts.append(f"--- !u!1001 &{fid}\nPrefabInstance:\n  m_Modification:\n    serializedVersion: 3\n"
                          f"    m_TransformParent: {{fileID: {parent}1}}\n    m_Modifications:\n"
@@ -4388,6 +4409,20 @@ public void Execute()
         + [("46", "Content_container", "45", [("Image", 1, 0)], "Untagged"), window[7]]
     assert not ui_hierarchy_problems(ui_prefab(fixed), [], {}), "A panel that takes taps and a scroll content catcher pass"
     assert not ui_hierarchy_problems(ui_prefab(window), [ui_prefab(window)], {}), "An untouched legacy window is left to the audit"
+
+    def purchase_button(transition, target):
+        # 51 — кнопка с прозрачным приёмником тапа, 52 — обводка, 53 — тело
+        picture = ("Image", 0, 0, "  m_Sprite: {fileID: 21300000, guid: 0123, type: 3}\n")
+        return ui_prefab([("50", "Offer_dialogue", None, [], "Untagged"),
+                          ("51", "Purchase_button", "50", [("Image", 1, 0, "  m_Color: {r: 1, g: 1, b: 1, a: 0}\n"),
+                                                           ("Button", 0, target, f"  m_Transition: {transition}\n")], "Untagged"),
+                          ("52", "Background_image", "51", [picture], "Untagged"), ("53", "Body_image", "51", [picture], "Untagged")])
+
+    silent = [(transition, target) for transition in (0, 1, 2, 3) for target in ("512", "522", "532")
+              if ui_hierarchy_problems(purchase_button(transition, target), [], {})]
+    assert silent == [(0, "512"), (0, "522"), (0, "532"), (1, "512"), (1, "522"), (2, "512"), (2, "522")], silent
+    assert not ui_hierarchy_problems(purchase_button(1, "522"), [purchase_button(1, "522")], {}), "An untouched button is left to the audit"
+    assert ui_hierarchy_problems(purchase_button(1, "522"), [purchase_button(1, "532")], {}), "A moved target is checked"
     prefab_root_canvas = ui_prefab([("30", "Curtain", None, [], "Untagged"), ("31", "Cloud1", "30", [image], "Untagged")])
     assert [message.split(": ")[0] for _, message in ui_hierarchy_problems(prefab_root_canvas, [], {})] == ["Curtain/Cloud1"]
 
