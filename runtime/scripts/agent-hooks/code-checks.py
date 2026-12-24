@@ -786,6 +786,23 @@ def view_audio_source(lines, added, path=""):
                            "(PlayGlobalSound, StopGlobalSound), вид хранит только источник, который тот вернул")
 
 
+WINDOW_FACTORY = re.compile(r"\bI(Dialogue|Screen|Window|Popup)Factory\b")
+
+
+def window_factory_bypass(lines, added, path=""):
+    # ARCHITECTURE_GUIDELINES.md, «Экраны и полноэкранные диалоги»: окно открывает общий сервис окон, фабрику зовёт только он.
+    # Окно, созданное мимо сервиса, остаётся без очереди, затемнения, кнопки «Назад» и общего закрытия.
+    if ("Assets/Code/" not in path or "/Infrastructure/" in path
+            or "/Plugins/" in path or "/Tests/" in path or "/Editor/" in path):
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        factory = WINDOW_FACTORY.search(source[number - 1]) if number <= len(source) else None
+        if factory and f"/{factory[1]}s/" not in path:
+            yield number, (f"{factory[0]} мимо сервиса окон: любое окно, и маленькую плашку тоже, открывает общий сервис "
+                           "(IDialogueService.Open), а мешающий фон или кнопку «Назад» настраивают у окна и сервиса")
+
+
 CURTAIN_PLUGIN_COMPONENT = re.compile(r"\bclass\s+\w+\s*:\s*MonoBehaviour\b")
 
 
@@ -2666,7 +2683,7 @@ PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, c
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
-               view_audio_source)
+               view_audio_source, window_factory_bypass)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -4209,6 +4226,18 @@ def self_test():
     service_path = "src/game/Assets/Code/Gameplay/Features/Deal/Service/DealService.cs"
     assert not list(system_collection_field(fields, {1}, service_path)), "only systems"
     print("system-collection-field self-test ok")
+    windows = ["private readonly IDialogueFactory _dialogueFactory;",
+               "public MagnetHintUIService(IDialogueFactory dialogueFactory) =>",
+               "private readonly IDialogueService _dialogueService;",
+               "private readonly IHandHintFactory _handHintFactory;",
+               "string text = \"IDialogueFactory\";"]
+    bypass_path = "src/game/Assets/Code/Gameplay/Features/Boosters/Service/MagnetHintUIService.cs"
+    flagged = [number for number, _ in window_factory_bypass(windows, set(range(1, len(windows) + 1)), bypass_path)]
+    assert flagged == [1, 2], flagged
+    for owner_path in ("Gameplay/Dialogues/Service/DialogueService.cs", "Infrastructure/Installers/UIInitializer.cs",
+                       "Tests/PlayMode/MagnetHintTests.cs"):
+        assert not list(window_factory_bypass(windows, {1}, "src/game/Assets/Code/" + owner_path)), owner_path
+    print("window-factory-bypass self-test ok")
     arms = ["    ObstacleType.Stone => (StoneName, StoneDescription, StoneMark, null, null),",
             "    ObstacleType.Resin => (ResinName, ResinDescription, ResinMark),",
             "    _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)",
