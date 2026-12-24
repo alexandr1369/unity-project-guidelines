@@ -1072,20 +1072,47 @@ def mono_lifecycle_order(lines, added):
                 break
 
 
-def dialogue_hide_base_first(lines, added, signature):
-    if signature >= len(lines) or lines[signature].strip() != "{":
-        return
-    end = block_body_end(lines, signature)
-    statements = [(index + 1, lines[index].strip()) for index in range(signature + 1, end)
-                  if lines[index].strip() and not lines[index].lstrip().startswith("//")]
-    for index, (number, statement) in enumerate(statements):
-        if not statement.startswith("base.Hide("):
+OVERRIDE_HEAD = re.compile(r"[ \t]*(?:\[[^\]]*\][ \t]*)*(?:(?:public|protected|internal|private|sealed|async)[ \t]+)*override[ \t]+"
+                           r"(?:(?:sealed|async)[ \t]+)*[\w.<>,?\[\] ]+?[ \t]+(?P<name>\w+)[ \t]*(?:<[^>()]*>)?[ \t]*\(")
+
+
+def without_return_guards(text):
+    while text.startswith("if ("):
+        depth = 0
+        for end, symbol in enumerate(text):
+            depth += {"(": 1, ")": -1}.get(symbol, 0)
+            if symbol == ")" and depth == 0:
+                break
+        guard = re.match(r"\)\s*(?:\{ return\b[^;{}]*; \}|return\b[^;{}]*;)\s*", text[end:])
+        if not guard:
+            break
+        text = text[end + guard.end():]
+    return text
+
+
+def override_base_first(lines, added):
+    # CODE_STYLE.md: в override вызов базы стоит первой строкой, выше — только проверка, которая отменяет действие
+    # вместе с базой. Вызов внутри ветки или callback — выбор между своим и базовым действием, его не трогаем.
+    for index, line in enumerate(lines):
+        method = OVERRIDE_HEAD.match(line)
+        if not method:
             continue
-        preceding = statements[:index]
-        touched = added.intersection({signature, number} | {line for line, _ in preceding})
-        if preceding and touched and all(re.fullmatch(r"[\w.?]+(?:\([^{};]*\)|\s*=\s*[^;{}]+);", step) for _, step in preceding):
-            yield number, "base.Hide вызывай первым действием: база обновляет Shown и может сразу вызвать onHidden"
-        return
+        indent = len(line) - len(line.lstrip())
+        opening = next((number for number in range(index + 1, len(lines)) if lines[number][:indent + 1].strip()), None)
+        if opening is None or lines[opening].strip() != "{":
+            continue
+        base_call = re.compile(rf"(?:return |(?:[\w.<>,?\[\]]+ )?\w+ = )?(?:await )?base\.{method['name']}\b")
+        before = []
+        for number in range(opening + 1, block_body_end(lines, opening)):
+            statement = lines[number].strip()
+            if not statement or statement.startswith("//"):
+                continue
+            if len(lines[number]) - len(lines[number].lstrip()) == indent + 4 and base_call.match(statement):
+                if without_return_guards(" ".join(before)) and added.intersection(range(index + 1, number + 2)):
+                    yield number + 1, (f"base.{method['name']} вызывай первой строкой: выше может стоять только проверка, "
+                                       "которая отменяет действие вместе с базой")
+                break
+            before.append(statement)
 
 
 def dialogue_lifecycle_order(lines, added):
@@ -1110,8 +1137,6 @@ def dialogue_lifecycle_order(lines, added):
         modifiers = text[:method.start("interface")].split()
         public = "public" in modifiers
         overriding = "override" in modifiers
-        if dialogue and overriding and name == "Hide":
-            yield from dialogue_hide_base_first(lines, added, number)
         if overriding and name not in lifecycle_order and (not dialogue or not public or name.startswith("On")):
             continue
         if "protected" in modifiers and {"virtual", "abstract"} & set(modifiers):
@@ -2634,7 +2659,7 @@ def needless_wrap(lines, added):
 
 CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, request_before_save,
           single_return_getter, awake_method, inline_member_condition, inserted_in_list, component_value_initializer, component_record,
-          serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, ecs_group_usage,
+          serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, override_base_first, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment, component_transform)
 PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
@@ -3411,13 +3436,31 @@ def self_test():
         "}",
     ]
     assert not list(dialogue_lifecycle_order(ordered, set(range(1, len(ordered) + 1))))
+    assert not list(override_base_first(ordered, set(range(1, len(ordered) + 1))))
     late_hide = ordered[:]
     late_hide[5], late_hide[6] = late_hide[6], late_hide[5]
-    assert len(list(dialogue_lifecycle_order(late_hide, {6}))) == 1, "Local callbacks run after base.Hide"
-    assert not list(dialogue_lifecycle_order(late_hide, {10})), "Untouched Hide body stays out of scope"
-    ordered_steps = late_hide[:5] + ["        foreach (DebugStepper stepper in Steppers())", "            stepper.StopRepeat();"] + late_hide[6:]
-    assert not list(dialogue_lifecycle_order(ordered_steps, set(range(1, len(ordered_steps) + 1)))), "Preceding control flow requires manual review"
-    print("dialogue-hide-base-first self-test ok")
+    assert [number for number, _ in override_base_first(late_hide, {6})] == [7], "Own steps follow base.Hide"
+    assert not list(override_base_first(late_hide, {10})), "An untouched override stays out of scope"
+    loop_first = late_hide[:5] + ["        foreach (DebugStepper stepper in Steppers())", "            stepper.StopRepeat();"] + late_hide[6:]
+    assert list(override_base_first(loop_first, {6})), "Control flow before the base is an own step too"
+
+    def tap(*body):
+        return ["    protected override void OnMisstapCatcherButtonClick()", "    {", *("        " + step for step in body), "    }"]
+
+    whole = set(range(1, 20))
+    base_tap, sound = "base.OnMisstapCatcherButtonClick();", "AudioService.PlayGlobalSound(AudioService.ButtonClickClip);"
+    assert list(override_base_first(tap(sound, base_tap), whole)), "A sound follows the base in any override"
+    assert not list(override_base_first(tap(base_tap, sound), whole))
+    assert not list(override_base_first(tap("if (!IsClosable)", "    return;", "", base_tap, sound), whole)), "A guard cancels the base as well"
+    assert not list(override_base_first(tap("if (!CanClose(this) ||", "    IsBusy)", "{", "    return;", "}", base_tap), whole))
+    assert list(override_base_first(tap("if (!IsClosable)", "    return;", sound, base_tap), whole)), "Own steps after the guard still follow the base"
+    assert list(override_base_first(tap("if (IsClosable)", "    PlayTap();", base_tap), whole)), "A branch without a return is an own step"
+    assert not list(override_base_first(tap("if (IsClosable)", "    " + base_tap, "else", "    PlayTap();"), whole)), "Choosing between own and base"
+    assert not list(override_base_first(tap("bool isClosed = " + base_tap, sound), whole)), "The result of the base is read first"
+    wrapped = ["    protected override void Rebuild(", "        VertexHelper vertices)", "    {", "        Clear();", "        base.Rebuild(vertices);", "    }"]
+    assert list(override_base_first(wrapped, whole)), "Wrapped parameters do not hide the body"
+    assert not list(override_base_first(["    protected override void OnAwake() =>", "        base.OnAwake();", "", *tap(base_tap)], whole))
+    print("override-base-first self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
