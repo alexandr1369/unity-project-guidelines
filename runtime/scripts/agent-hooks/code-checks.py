@@ -2341,12 +2341,20 @@ def text_template(lines, added, path):
     if "/Assets/Code/" not in "/" + path or re.search(r"/(Tests|Editor|Generated)/", path):
         return
     target = r"(?:\.text\s*=|\.SetText\s*\()\s*"
+    # окна отладки игрок не видит: слова и шаблоны в них не переводят и не настраивают
+    has_player_text = "Debug" not in os.path.basename(path) and any("TMP_Text" in line for line in lines)
     for number in sorted(number for number in added if number <= len(lines)):
         line = lines[number - 1]
         constant = re.search(target + r"string\.Format\(\s*[A-Z][A-Z0-9_]*\s*,", line)
         interpolated = re.search(target + r'\$"((?:[^"\\]|\\.)*)"', line)
         if constant or interpolated and re.sub(r"\{[^{}]*\}", "", interpolated.group(1)):
             yield number, "шаблон текста в коде: вынеси его в сериализованное поле рядом с текстом, шаблон — значением по умолчанию"
+        elif re.search(target + r"[^;]*\.ToString\(\s*(?:\"|[A-Z][A-Z0-9_]*\s*[,)])", line):
+            yield number, "формат числа в коде: вынеси его в сериализованное поле рядом с текстом, например \"{0:#,0}\" для разделителя тысяч"
+        elif has_player_text and re.search(r'\bconst\s+string\s+(?:\w*FORMAT\w*\s*=|\w+\s*=\s*"[^"]*\{\d)', line):
+            yield number, "формат текста константой: вынеси его в сериализованное поле рядом с текстом, как остальные форматы окон"
+        elif has_player_text and re.search(target + r'"[^"]*[^\W\d_]{2}[^"]*"\s*[;)]', line):
+            yield number, "слово для игрока в коде: вынеси его в LocalizedString"
 
 
 def singular(word):
@@ -4461,6 +4469,15 @@ public void Execute()
     assert not list(text_template(texts, {3, 4, 5}, hud)), "A bare value, a field and a LocalizedString stay"
     assert not list(text_template(texts, {1, 2}, "Assets/Code/Tests/PlayMode/LevelTests.cs")), "Tests are not player text"
     assert not list(text_template(texts, {2}, "Assets/ResourcesRaw/Epic Toon FX/Demo/Scripts/Projectile.cs")), "Imported assets are not project code"
+    numbers = ['GemsText.text = content.Gems.ToString(GEMS_FORMAT, CultureInfo.InvariantCulture);', 'GemsText.text = gems.ToString("N0");',
+               'GemsText.text = string.Format(CultureInfo.InvariantCulture, GemsFormat, content.Gems);', 'LevelText.text = level.ToString();',
+               'GemsText.text = gems.ToString(CultureInfo.InvariantCulture);', 'HeartsText.text = "Full";', 'HeartsText.text = "-";',
+               'HeartsText.text = HeartsFullLocalizedString;', 'private const string BOOSTERS_FORMAT = "x{0}";',
+               'private const string GEMS_FORMAT = "N0";', '[field: SerializeField] private TMP_Text GemsText { get; set; }']
+    shop = "Assets/Code/Meta/Shop/UI/ShopGemsItem.cs"
+    assert [number for number, _ in text_template(numbers, set(range(1, 12)), shop)] == [1, 2, 6, 9, 10], "Number formats and words leave the code"
+    assert not list(text_template(numbers, {6, 9}, "Assets/Code/Gameplay/Features/Level/UI/DebugDialogue.cs")), "Debug windows are not translated"
+    assert not list(text_template(numbers[:10], {9, 10}, "Assets/Code/Infrastructure/Log/Service/Logger.cs")), "Log formats stay constants"
     print("text-template self-test ok")
     transforms = ["[Game] public class BoardDealButton : IComponent { public Transform Value; }",
                   "[Game] public class SlotCellSpawnPointsComponent : IComponent { public UnityEngine.Transform[] Value; }",
