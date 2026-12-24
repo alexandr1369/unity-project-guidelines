@@ -2833,6 +2833,37 @@ def nested_feature(cwd):
     return found
 
 
+def foreign_domain_feature(cwd):
+    # OPTIONAL_ENTITAS.md, «Состав и порядок фич»: фича модуля стоит в корневой фиче своего домена, Meta или Gameplay.
+    def domain(namespace):
+        return next((part for part in namespace.split(".") if part in ("Gameplay", "Meta")), None)
+
+    def namespace_of(source):
+        match = re.search(r"^\s*namespace ([\w.]+)", source, re.M)
+        return match.group(1) if match else ""
+
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).split():
+        if not path.endswith("Feature.cs") or any(part in path for part in ("/Generated/", "/Tests/")):
+            continue
+        source = run(["git", "show", f":{path}"], cwd)
+        lines, own = source.split("\n"), namespace_of(source)
+        parts = own.split(".")
+        visible = set(re.findall(r"^\s*using ([\w.]+);", source, re.M)) | {".".join(parts[:size]) for size in range(1, len(parts) + 1)}
+        for number in sorted(added_lines(cwd, path)):
+            match = number <= len(lines) and re.search(r"Create<(\w+Feature)>\(", lines[number - 1])
+            if not match:
+                continue
+            declared = run(["git", "grep", "--cached", "-l", "-w", f"class {match.group(1)}", "--", "*.cs", ":!*/Tests/*"], cwd).splitlines()
+            owners = {namespace_of(run(["git", "show", f":{owner}"], cwd)) for owner in declared} & visible
+            domains = {domain(owner) for owner in owners}
+            if len(domains) == 1 and None not in domains | {domain(own)} and domain(own) not in domains:
+                found.append(f"{path}:{number}: фича {match.group(1)} из {domains.pop()} в корневой фиче {domain(own)}: оставь её в корневой фиче "
+                             f"своего домена. Порядок внутри одного кадра — не причина: запрос доживает до следующего, а система, "
+                             f"которой ещё рано, ждёт ранним return")
+    return found
+
+
 def term_translations(lines, added):
     # UI_HIERARCHY_GUIDELINES.md, «Текст и ссылки»: новый или изменённый ключ заполнен на всех языках проекта.
     languages = sum(1 for line in lines if re.match(r"    - Name: ", line))
@@ -2916,7 +2947,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + saved_data(cwd) + nested_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + saved_data(cwd) + nested_feature(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3513,6 +3544,39 @@ def self_test():
         git("rm", "--", owner)
         assert not duplicate_save_stage(cwd), "Moving the single owner is allowed"
     print("duplicate-save-stage self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def stage(path, source):
+            file = Path(cwd, "src/game/Assets/Code", path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            subprocess.run(["git", "add", "--", str(file)], cwd=cwd, check=True, capture_output=True)
+
+        def feature(namespace, name, *created, usings=()):
+            lines = [f"using {using};" for using in usings]
+            lines += [f"namespace {namespace}", "{", f"    public sealed class {name} : Feature", "    {"]
+            lines += [f"        Add(systems.Create<{inner}>());" for inner in created]
+            return "\n".join(lines + ["    }", "}", ""])
+
+        subprocess.run(["git", "init", "-q"], cwd=cwd, check=True)
+        stage("Meta/Shop/ShopFeature.cs", feature("Code.Meta.Shop", "ShopFeature", "CollectShopProductSystem"))
+        stage("Meta/Features/Boosters/BoostersFeature.cs", feature("Code.Meta.Features.Boosters", "BoostersFeature"))
+        stage("Gameplay/Features/Boosters/BoostersFeature.cs", feature("Code.Gameplay.Features.Boosters", "BoostersFeature"))
+        stage("Common/Destruct/ProcessDestructedFeature.cs", feature("Code.Common.Destruct", "ProcessDestructedFeature"))
+        meta = feature("Code.Meta", "MetaFeature", "BoostersFeature", "ShopFeature", "ProcessDestructedFeature",
+                       usings=("Code.Common.Destruct", "Code.Meta.Features.Boosters", "Code.Meta.Shop"))
+        gameplay_usings = ("Code.Common.Destruct", "Code.Gameplay.Features.Boosters", "Code.Meta.Shop.Systems")
+        stage("Meta/MetaFeature.cs", meta)
+        stage("Gameplay/GameplayFeature.cs", feature("Code.Gameplay", "GameplayFeature", "BoostersFeature", "ConfirmShopProductSystem",
+                                                     "ProcessDestructedFeature", usings=gameplay_usings))
+        assert not foreign_domain_feature(cwd), "Own features, a single system of another domain and shared features pass"
+        stage("Gameplay/GameplayFeature.cs", feature("Code.Gameplay", "GameplayFeature", "BoostersFeature", "ShopFeature",
+                                                     usings=gameplay_usings + ("Code.Meta.Shop",)))
+        problems = foreign_domain_feature(cwd)
+        assert len(problems) == 1 and "ShopFeature из Meta в корневой фиче Gameplay" in problems[0], problems
+        stage("Meta/MetaFeature.cs", meta.replace("Code.Meta.Features.Boosters", "Code.Gameplay.Features.Boosters"))
+        assert len(foreign_domain_feature(cwd)) == 2, "The using decides which of two namesakes is created"
+    print("foreign-domain-feature self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
