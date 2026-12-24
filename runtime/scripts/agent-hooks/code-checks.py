@@ -2730,10 +2730,10 @@ def approve_words(words, cwd):
     print("Одобрены слова: " + ", ".join(words))
 
 
-def approve_saved(name, reason, cwd):
-    approved = dict(approvals(cwd, "saved-data")) | {name: reason}
-    json.dump(approved, open(approvals_path(cwd, "saved-data"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"Записано, почему {name} хранится в сейве: {reason}")
+def approve(kind, name, reason, cwd):
+    approved = dict(approvals(cwd, kind)) | {name: reason}
+    json.dump(approved, open(approvals_path(cwd, kind), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    print(f"Записано, зачем нужно {name}: {reason}")
 
 
 def new_type_words(cwd):
@@ -2817,6 +2817,36 @@ def saved_data(cwd):
                              f"Не выводится — запиши почему из папки проекта: `python3 -B {shlex.quote(os.path.realpath(__file__))} "
                              f"--approve-saved {name} \"игрок видит …, не выводится, потому что …\"` и назови его владельцу одной строкой. "
                              f"Просьба карточки ГД — не причина")
+    return found
+
+
+CONSTANT = re.compile(r"\b(?:const\s+[\w.]+|static\s+readonly\s+(?:int|float|double|long|string|Vector[234]|Color(?:32)?|TimeSpan))\s+(\w+)\s*=\s*(?!Shader\.|Animator\.)\S")
+FIXED_CONSTANT = re.compile(r"_(?:PATH|KEY|ID|SCENE_NAME)$|^NO_|_IN_(?:SECOND|MINUTE|HOUR|DAY)$|^FULL_PERCENT$")
+
+
+def new_constant(cwd):
+    # CODE_STYLE.md, «Поля и свойства»: константа — последний выбор. Без вопросов проходит то, чего в редакторе не правят:
+    # путь, ключ, id, имя сцены, отметка «нет», единицы времени, 100 % и id параметров шейдера и аниматора. `static readonly`
+    # с готовым значением — та же константа. Имя, которое в коде уже было, — не новая константа.
+    if not run(["git", "rev-parse", "-q", "--verify", "HEAD"], cwd).strip():
+        return []
+    approved = approvals(cwd, "constants")
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).split():
+        if not path.endswith(".cs") or "/Assets/Code/" not in "/" + path or any(part in path for part in ("/Generated/", "/Tests/", "/Editor/")):
+            continue
+        lines = run(["git", "show", f":{path}"], cwd).split("\n")
+        for number in sorted(added_lines(cwd, path)):
+            constant = number <= len(lines) and CONSTANT.search(lines[number - 1])
+            name = constant and constant.group(1)
+            if not name or FIXED_CONSTANT.search(name) or name in approved:
+                continue
+            if run(["git", "grep", "-l", "-E", rf"(const|static readonly) +[A-Za-z0-9.]+ +{name} *=", "HEAD", "--", "*.cs"], cwd):
+                continue
+            found.append(f"{path}:{number}: новая константа {name}: константа — последний выбор. Захочет ли кто-нибудь подправить это "
+                         f"в редакторе? Тогда это поле или конфиг, а текст для игрока — LocalizedString. Есть ли это в языке или движке? "
+                         f"Тогда бери готовое. Дважды «нет» — запиши почему из папки проекта: "
+                         f"`python3 -B {shlex.quote(os.path.realpath(__file__))} --approve-const {name} \"никто не подправит, потому что …\"`")
     return found
 
 
@@ -2955,7 +2985,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + saved_data(cwd) + nested_feature(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + saved_data(cwd) + new_constant(cwd) + nested_feature(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
 
 
 def self_test():
@@ -3771,7 +3801,7 @@ def self_test():
         stage(progress, deals + "    [Meta] public class ObstacleIntroDealt : ISavedComponent { public List<int> Value; }\n")
         found = saved_data(cwd)
         assert len(found) == 1 and "LevelAttemptDeals" in found[0], "The stop shows what is already saved next to the new data"
-        approve_saved("ObstacleIntroDealt", "the player sees it and nothing saved tells it", cwd)
+        approve("saved-data", "ObstacleIntroDealt", "the player sees it and nothing saved tells it", cwd)
         assert not saved_data(cwd), "A recorded reason lets the new data in"
         stage(progress, deals.replace("int", "long") + "    [Meta] public class ObstacleHint : IComponent { }\n")
         assert not saved_data(cwd), "Changing saved data and adding a component outside the save are not new data"
@@ -3788,6 +3818,39 @@ def self_test():
         found = saved_data(cwd)
         assert ["LastMoveDealSlots" in found[0], "Moves" in found[1], "PreDealBoardSlotSnapshots" in found[1]] == [True] * 3, found
     print("saved-data self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(path, *fields):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("\n".join(["public class " + file.stem, "{", *(f"    private {field};" for field in fields), "}", ""]))
+            git("add", "--", path)
+
+        hud = "src/game/Assets/Code/Gameplay/Level/Behaviours/LevelHUD.cs"
+        git("init", "-q")
+        stage(hud, "const float APPEAR_DURATION = 0.25f")
+        assert not new_constant(cwd), "The first commit has nothing to compare with"
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid",
+            "commit", "-qm", "Fixture")
+        stage(hud, "const float APPEAR_DURATION = 0.3f", "const float APPEAR_DELAY = 0.3f", 'const string TITLE = "Shop"',
+              "static readonly Vector3 AppearOffset = new(0f, 200f, 0f)")
+        found = new_constant(cwd)
+        names = [problem.split("новая константа ")[1].split(":")[0] for problem in found]
+        assert names == ["APPEAR_DELAY", "TITLE", "AppearOffset"], names
+        approve("constants", "APPEAR_DELAY", "the platform sets it", cwd)
+        stage(hud, "const float APPEAR_DURATION = 0.3f", "const float APPEAR_DELAY = 0.3f")
+        assert not new_constant(cwd), "A recorded reason lets the constant in"
+        stage(hud, "const float SECONDS_IN_MINUTE = 60f", "const int NO_SLOT_INDEX = -1", "const float FULL_PERCENT = 100f",
+              'const string SHOP_CONFIG_PATH = "Configs/shop"', 'const string PROGRESS_KEY = "Progress"',
+              'static readonly int Appear = Animator.StringToHash("Appear")', "static readonly RaycastHit[] Hits = new RaycastHit[8]")
+        assert not new_constant(cwd), "What nobody edits passes"
+        stage("src/game/Assets/Code/Gameplay/Level/Behaviours/LevelHUDAnimator.cs", "const float APPEAR_DURATION = 0.25f")
+        stage("src/game/Assets/Code/Tests/PlayMode/LevelHUDTests.cs", "const float TIMEOUT_SECONDS = 4f")
+        assert not new_constant(cwd), "A moved constant and a test are not new constants of the game"
+    print("new-constant self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
@@ -4696,6 +4759,8 @@ if __name__ == "__main__":
     elif len(sys.argv) > 2 and sys.argv[1] == "--approve-word":
         approve_words(sys.argv[2:], os.getcwd())
     elif len(sys.argv) == 4 and sys.argv[1] == "--approve-saved":
-        approve_saved(sys.argv[2], sys.argv[3], os.getcwd())
+        approve("saved-data", sys.argv[2], sys.argv[3], os.getcwd())
+    elif len(sys.argv) == 4 and sys.argv[1] == "--approve-const":
+        approve("constants", sys.argv[2], sys.argv[3], os.getcwd())
     else:
         print("\n".join(violations(sys.argv[1] if len(sys.argv) > 1 else ".")))

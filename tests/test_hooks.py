@@ -94,7 +94,7 @@ class HookTests(unittest.TestCase):
 
     def test_existing_code_check_regressions(self):
         result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "code-checks.py"), "--self-test"],
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("expression-layout self-test ok", result.stdout)
         self.assertIn("dialogue-lifecycle self-test ok", result.stdout)
