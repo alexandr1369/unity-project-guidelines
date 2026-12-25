@@ -709,6 +709,23 @@ def condition_threshold_name(lines, added, path=""):
                            "которую оно проверяет, словами того, что видит игрок")
 
 
+BOOL_ACTION_METHOD = re.compile(
+    r"^\s*(?=[^(]*\b(?:private|protected|internal)\b)(?![^(]*\boverride\b)(?:[a-z]+\s+)*bool\s+(?P<name>[A-Z]\w*)(?:<[^>]+>)?\s*\(")
+BOOL_ANSWER_NAME = re.compile(r"(?:Is|Are|Was|Has|Have|Can|Should|Will|Must|Needs?|Try|Contains|Equals|Matches|Any|All)(?![a-z])")
+
+
+def bool_action_method_name(lines, added, path=""):
+    # CODE_STYLE.md, «Типы»: метод с ответом bool называется вопросом или Try…. По имени-действию (TickTimer) в месте
+    # вызова не понять, что значит true. Публичные имена не проверяются: их часто задаёт чужой интерфейс.
+    if "/Editor/" in path:
+        return
+    for number in sorted(added):
+        match = BOOL_ACTION_METHOD.match(lines[number - 1]) if number <= len(lines) else None
+        if match and not BOOL_ANSWER_NAME.match(match["name"]):
+            yield number, (f"{match['name']} возвращает bool, а по имени не понять, что значит true: назови вопросом Is…/Has…/Can… "
+                           "или Try…, а единственный вызов верни в сам сценарий")
+
+
 DURATION_FRACTION = re.compile(r"\b[A-Za-z_]\w*Duration\s*\*\s*\d*\.\d+f?\b|(?<![\w.])\d*\.\d+f?\s*\*\s*[A-Za-z_]\w*Duration\b")
 
 
@@ -2687,7 +2704,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, override_base_first, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment, component_transform)
-PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
+PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, bool_action_method_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
@@ -3159,6 +3176,15 @@ def self_test():
     assert not any(list(condition_threshold_name([line], {1}, "Assets/Code/Condition.cs")) for line in situations), "Situations and thresholds stay"
     assert not list(condition_threshold_name([thresholds[0]], {2}, "Assets/Code/Condition.cs")), "Untouched lines stay outside the change"
     print("condition-threshold-name self-test ok")
+    actions = ["        private bool TickTimer()", "        private bool Simulate(MetaEntity hearts, float elapsedTime)",
+               "        protected static bool SlotHasObstacles(int slot) =>"]
+    assert all(list(bool_action_method_name([line], {1}, "Assets/Code/TimerSystem.cs")) for line in actions), "A bool answer is named as a question"
+    answers = ["        private bool IsSlotBusy(int slot) =>", "        private bool TryPurchaseTray(MetaEntity storage)", "        private bool CanTickTimer =>",
+               "        protected override bool Tick()", "        public bool GetKeyDown(KeyCode key) =>", "        private void TickTimer()",
+               "        private readonly Func<bool> _isReady = Create(", "        private int CountCoins(bool all)"]
+    assert not any(list(bool_action_method_name([line], {1}, "Assets/Code/TimerSystem.cs")) for line in answers), "Questions, Try and foreign names stay"
+    assert not list(bool_action_method_name([actions[0]], {2}, "Assets/Code/TimerSystem.cs")), "Untouched lines stay outside the change"
+    print("bool-action-method-name self-test ok")
 
     group_usage = ["private readonly IGroup<GameEntity> _boardChangeAnimations;",
                    "private bool HasBoardChange => _boardChangeAnimations.count > 0;",
