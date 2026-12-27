@@ -2560,24 +2560,36 @@ def one_line_wrapper(lines, added, path):
 
 
 FOREACH_HEAD = re.compile(r"\bforeach\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
-SELECTION = re.compile(r"\b(?:if|for|foreach|while|switch)\b")
+GUARD = re.compile(r"\bif\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*(?:(?:continue|return)\s*;|\{\s*(?:continue|return)\s*;\s*\})(?!\s*else\b)")
+DECISION = re.compile(r"\b(?:if|for|foreach|while|switch)\b|&&|\|\|")
 SYSTEM_ENTRIES = {"Execute", "Initialize", "Cleanup", "TearDown"}
 
 
+def only_instruction(work, call):
+    # Одна инструкция, та же инструкция под условием без else или вызов, результат которого следующая строка сразу отдаёт дальше.
+    instructions = [part.strip() for part in re.split(r"[;{}]", work) if part.strip()]
+    if not instructions or re.search(r"\belse\b", work) or not call.search(instructions[0]):
+        return False
+    result = re.match(r"[\w<>\[\], .?]+?\s(\w+)\s*=(?!=)", instructions[0])
+    return len(instructions) == 1 or len(instructions) == 2 and bool(
+        re.match(r"if\s*\(", instructions[0]) or result and re.search(rf"\b{result[1]}\b", instructions[1]))
+
+
 def hidden_system_work(lines, added, path):
-    # CODE_STYLE.md, «Методы»: вся работа метода — не шаг. Если в Execute остались обход и одна инструкция с вызовом приватного
-    # метода, который зовут один раз, а выборки и развилки лежат в нём, сценарий системы спрятан.
+    # CODE_STYLE.md, «Методы»: вся работа метода — не шаг. Если в Execute остались обход, пропуск лишних сущностей и одно действие
+    # с вызовом приватного метода, который зовут один раз, а выборки, развилки или составное условие лежат в нём, сценарий спрятан.
     if not path.endswith("System.cs") or any(part in f"/{path}" for part in CODE_EXCLUDES):
         return
     text = blank_literals("\n".join(lines))
     spans = list(method_spans(text))
     for entry in spans:
-        work = FOREACH_HEAD.sub(" ", entry["body"]).strip("{};\n\t ")
-        if entry["name"] not in SYSTEM_ENTRIES or ";" in work or SELECTION.search(work):
+        if entry["name"] not in SYSTEM_ENTRIES:
             continue
+        work = GUARD.sub(" ", FOREACH_HEAD.sub(" ", entry["body"]))
         for method in spans:
-            if ("private" not in method["modifiers"] or not SELECTION.search(method["body"])
-                    or not re.search(rf"\b{method['name']}\s*\(", work) or len(re.findall(rf"\b{method['name']}\b", text)) != 2):
+            if ("private" not in method["modifiers"] or not DECISION.search(method["body"])
+                    or len(re.findall(rf"\b{method['name']}\b", text)) != 2
+                    or not only_instruction(work, re.compile(rf"\b{method['name']}\s*\("))):
                 continue
             if added.intersection([*range(entry["declaration"], entry["closing"] + 1), *range(method["declaration"], method["closing"] + 1)]):
                 yield entry["declaration"], (f"вся работа {entry['name']} лежит в {method['name']}: перенеси её в {entry['name']}, "
@@ -4221,10 +4233,23 @@ def self_test():
     assert not list(hidden_system_work(source, everything, "Assets/Code/Board/BoardFactory.cs")), "Only systems"
     arrow = marking_system(["    public void Execute() =>", "        HasNoMoves(_boardId);"], search)
     assert len(list(hidden_system_work(arrow, set(range(1, len(arrow) + 1)), system_path))) == 1, "An expression body hides it too"
+    guarded = [*hidden[:3], "        {", "            if (board.isBoardLeaving)", "                continue;", ""]
+    compound = ["    private bool HasNoMoves(int boardId) =>", "        _slots.count == boardId ||", "        _boards.count > 0;"]
     for execute, helper, why in (
-            ([*hidden[:3], "        {", "            if (board.isBoardLeaving)", "                continue;", "",
-              "            board.isBoardNoMoves = HasNoMoves(board.Id);", "        }", "    }"], search, "A step after a check"),
+            ([*guarded, "            board.isBoardNoMoves = HasNoMoves(board.Id);", "        }", "    }"], search, "Skipping an entity is not a step"),
+            ([*guarded, "            board.isBoardNoMoves = HasNoMoves(board.Id);", "        }", "    }"], compound, "A compound condition is a decision"),
+            ([*guarded, "            bool noMoves = HasNoMoves(board.Id);", "            _boardService.UpdateNoMoves(noMoves);", "        }", "    }"],
+             search, "The next line only passes the result on"),
+            ([*hidden[:3], "        {", "            if (HasNoMoves(board.Id))", "            {", "                CreateEntity.Empty()",
+              "                    .isSaveProgressRequest = true;", "            }", "        }", "    }"], search, "The work is in the condition")):
+        caught = marking_system(execute, helper)
+        assert len(list(hidden_system_work(caught, set(range(1, len(caught) + 1)), system_path))) == 1, why
+    for execute, helper, why in (
             ([*hidden[:4], "", "        HasNoMoves(0);", "    }"], search, "Several steps"),
+            ([*guarded, "            bool noMoves = HasNoMoves(board.Id);", "            _boardService.UpdateSpawned(true);", "        }", "    }"],
+             search, "Another step stands nearby"),
+            ([*hidden[:3], "        {", "            if (HasNoMoves(board.Id))", "                _boardService.ShowHint();", "            else",
+              "                _boardService.HideHint();", "        }", "    }"], search, "The fork is visible"),
             (hidden, ["    private bool HasNoMoves(int boardId) =>", "        _slots.count == boardId;"], "A calculation without selections"),
             (hidden, ["    private bool HasNoMoves(int boardId)", "    {", "        return _slots", "            .Boards()", "            .Contains(boardId);", "    }"], "A chain")):
         silent = marking_system(execute, helper)
