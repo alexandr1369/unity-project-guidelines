@@ -2559,6 +2559,31 @@ def one_line_wrapper(lines, added, path):
             yield method["declaration"], f"{method['name']} — однострочный метод с одним вызовом (строка {call}): пиши вызов на месте"
 
 
+FOREACH_HEAD = re.compile(r"\bforeach\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
+SELECTION = re.compile(r"\b(?:if|for|foreach|while|switch)\b")
+SYSTEM_ENTRIES = {"Execute", "Initialize", "Cleanup", "TearDown"}
+
+
+def hidden_system_work(lines, added, path):
+    # CODE_STYLE.md, «Методы»: вся работа метода — не шаг. Если в Execute остались обход и одна инструкция с вызовом приватного
+    # метода, который зовут один раз, а выборки и развилки лежат в нём, сценарий системы спрятан.
+    if not path.endswith("System.cs") or any(part in f"/{path}" for part in CODE_EXCLUDES):
+        return
+    text = blank_literals("\n".join(lines))
+    spans = list(method_spans(text))
+    for entry in spans:
+        work = FOREACH_HEAD.sub(" ", entry["body"]).strip("{};\n\t ")
+        if entry["name"] not in SYSTEM_ENTRIES or ";" in work or SELECTION.search(work):
+            continue
+        for method in spans:
+            if ("private" not in method["modifiers"] or not SELECTION.search(method["body"])
+                    or not re.search(rf"\b{method['name']}\s*\(", work) or len(re.findall(rf"\b{method['name']}\b", text)) != 2):
+                continue
+            if added.intersection([*range(entry["declaration"], entry["closing"] + 1), *range(method["declaration"], method["closing"] + 1)]):
+                yield entry["declaration"], (f"вся работа {entry['name']} лежит в {method['name']}: перенеси её в {entry['name']}, "
+                                             "методом оставь только расчёт со своим вопросом")
+
+
 LIFECYCLE_METHODS = {"Initialize", "SubscribeUpdates", "Start", "OnEnable", "CleanUp", "OnDestroy", "OnDisable", "Dispose"}
 SUBSCRIPTION = re.compile(r"^[ \t]*(?P<event>[\w.\[\]()]+)[ \t]*(?P<sign>[+-])=[ \t]*(?P<handler>\w+);", re.M)
 
@@ -2687,7 +2712,7 @@ CHECKS = (jump_spacing, config_extension, component_name, expression_wrapping, r
           serialized_property_order, dialogue_lifecycle, mono_lifecycle_order, dialogue_lifecycle_order, override_base_first, ecs_group_usage,
           ecs_group_iterators, expression_body_line, needless_wrap, component_context, split_guard,
           header_after_assignment, component_transform)
-PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair,
+PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, condition_threshold_name, unity_time, self_update, animator_lifecycle, anyof_matcher, analytics_text_constant, one_line_wrapper, split_lifecycle_pair, hidden_system_work,
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
@@ -4179,6 +4204,32 @@ def self_test():
     assert not list(one_line_wrapper(wrapper, touched(wrapper), "Assets/Code/Infrastructure/Installers/BootstrapInstaller.cs")), "Installer bindings"
     assert not list(one_line_wrapper(wrapper, touched(wrapper), "Assets/Code/Tests/PlayMode/LobbyTests.cs")), "Tests"
     print("one-line-wrapper self-test ok")
+
+    def marking_system(execute, helper):
+        return ["public class MarkBoardNoMovesSystem : IExecuteSystem", "{", *execute, "", *helper, "}"]
+
+    hidden = ["    public void Execute()", "    {", "        foreach (GameEntity board in _boards.GetEntities(_buffer))",
+              "            board.isBoardNoMoves = HasNoMoves(board.Id);", "    }"]
+    search = ["    private bool HasNoMoves(int boardId)", "    {", "        foreach (GameEntity slot in _slots)", "        {",
+              "            if (slot.ParentBoardId == boardId)", "                return false;", "        }", "", "        return true;", "    }"]
+    system_path = "Assets/Code/Board/Systems/MarkBoardNoMovesSystem.cs"
+    source = marking_system(hidden, search)
+    everything = set(range(1, len(source) + 1))
+    assert [number for number, _ in hidden_system_work(source, everything, system_path)] == [3], "The whole work in a helper"
+    assert [number for number, _ in hidden_system_work(source, {13}, system_path)] == [3], "A change inside the helper"
+    assert not list(hidden_system_work(source, {1}, system_path)), "Untouched code stays"
+    assert not list(hidden_system_work(source, everything, "Assets/Code/Board/BoardFactory.cs")), "Only systems"
+    arrow = marking_system(["    public void Execute() =>", "        HasNoMoves(_boardId);"], search)
+    assert len(list(hidden_system_work(arrow, set(range(1, len(arrow) + 1)), system_path))) == 1, "An expression body hides it too"
+    for execute, helper, why in (
+            ([*hidden[:3], "        {", "            if (board.isBoardLeaving)", "                continue;", "",
+              "            board.isBoardNoMoves = HasNoMoves(board.Id);", "        }", "    }"], search, "A step after a check"),
+            ([*hidden[:4], "", "        HasNoMoves(0);", "    }"], search, "Several steps"),
+            (hidden, ["    private bool HasNoMoves(int boardId) =>", "        _slots.count == boardId;"], "A calculation without selections"),
+            (hidden, ["    private bool HasNoMoves(int boardId)", "    {", "        return _slots", "            .Boards()", "            .Contains(boardId);", "    }"], "A chain")):
+        silent = marking_system(execute, helper)
+        assert not list(hidden_system_work(silent, set(range(1, len(silent) + 1)), system_path)), why
+    print("hidden-system-work self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
         def git(*args):
