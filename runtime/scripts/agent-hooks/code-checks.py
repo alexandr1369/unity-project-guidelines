@@ -1740,7 +1740,8 @@ def type_head_word(cwd):
     # CODE_STYLE.md, «Поля и свойства»: имя хранит главное слово своего типа — последнее слово его имени, сокращают только
     # уточнения перед ним: ShopPurchaseData purchaseData, IStaticDataService staticDataService. Сущности и контексты ECS
     # называются по виду, поле компонента — Value, у абстрактной базы главное слово стоит перед Base. Главное слово можно
-    # взять и у интерфейса проекта, который тип реализует: EntityBehaviour : IEntityView — view, viewPrefab.
+    # взять и у интерфейса проекта, который тип реализует: EntityBehaviour : IEntityView — view, viewPrefab. Фабрику систем
+    # ISystemFactory называют systems, поле — _systems: решение владельца, список фичи читается как systems.Create<...>().
     staged = [path for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR"], cwd).splitlines()
               if path.endswith(".cs") and "Assets/Code/" in path and "/Generated/" not in path and "/Plugins/" not in path]
     if not staged:
@@ -1763,7 +1764,7 @@ def type_head_word(cwd):
 
             for match in TYPED_NAME.finditer(line):
                 type_name, name = match.group("type", "name")
-                if type_name not in types or name == "Value":
+                if type_name not in types or name == "Value" or (type_name, name.lstrip("_")) == ("ISystemFactory", "systems"):
                     continue
 
                 head = type_head(type_name, types[type_name])
@@ -3919,13 +3920,16 @@ def self_test():
         git("init", "-q")
         stage(shop + "ShopPurchaseData.cs", "public class ShopPurchaseData { }\npublic enum BoosterType { Broom = 0 }\n")
         stage(shop + "IStaticDataService.cs", "public interface IStaticDataService { }\npublic abstract class DialogueBase { }\n")
+        stage(shop + "ISystemFactory.cs", "public interface ISystemFactory { }\n")
         stage(shop + "EntityBehaviour.cs", "public interface IEntityView { }\npublic class EntityBehaviour : MonoBehaviour, IEntityView { }\n")
         stage(shop + "ShopComponents.cs", "public class ShopProductPurchasedRequest : IComponent { public ShopPurchaseData Value; }\n")
         stage("src/game/Assets/Code/Generated/Meta/MetaEntity.cs", "public partial class MetaEntity { }\n")
         stage(shop + "Systems/CollectShopProductSystem.cs", "\n".join([
             "public class CollectShopProductSystem",
             "{",
+            "    private readonly ISystemFactory _systems;",
             "    public CollectShopProductSystem(IStaticDataService staticData, IStaticDataService staticDataService) { }",
+            "    private void Build(ISystemFactory systems, ISystemFactory creator) { }",
             "    private void Collect(MetaEntity storage, DialogueBase dialogue, BoosterType booster)",
             "    {",
             "        ShopPurchaseData purchase = storage.ShopProductPurchasedRequest;",
@@ -3940,7 +3944,7 @@ def self_test():
             ""]))
         problems = type_head_word(cwd)
         flagged = sorted(problem.split(": имя ")[1].split()[0] for problem in problems)
-        assert flagged == ["booster", "prefab", "purchase", "staticData"], problems
+        assert flagged == ["booster", "creator", "prefab", "purchase", "staticData"], problems
     print("type-head-word self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
