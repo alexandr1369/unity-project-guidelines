@@ -3006,6 +3006,29 @@ def nested_feature(cwd):
     return found
 
 
+FEATURE_TYPE = re.compile(r"\b([A-Z]\w*Feature)\b")
+FEATURE_CREATION = re.compile(r"\b(?:Create<|new )([A-Z]\w*Feature)(?:>\(|\()")
+
+
+def feature_owner(cwd):
+    # OPTIONAL_ENTITAS.md, «Состав и порядок фич»: система фичу не создаёт, не хранит и не прогоняет, поэтому любая фича
+    # в её файле лишняя. Остальные классы, кроме состояний игры и списков фич, фичи не создают.
+    found = []
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR"], cwd).split():
+        if (not path.endswith(".cs") or path.endswith(("State.cs", "Feature.cs"))
+                or any(part in f"/{path}" for part in CODE_EXCLUDES)):
+            continue
+        lines, system = blank_literals(run(["git", "show", f":{path}"], cwd)).split("\n"), path.endswith("System.cs")
+        for number in sorted(added_lines(cwd, path)):
+            line = lines[number - 1] if number <= len(lines) else ""
+            match = not re.match(r"\s*(?:using|namespace)\b", line) and (FEATURE_TYPE if system else FEATURE_CREATION).search(line)
+            if match:
+                found.append(f"{path}:{number}: {match.group(1)} " + (
+                    "внутри системы: система фичу не создаёт, не хранит и не прогоняет, для кадра это один шаг" if system else
+                    "создаётся вне состояния игры: фичу создаёт состояние или корневая фича через Add"))
+    return found
+
+
 def foreign_domain_feature(cwd):
     # OPTIONAL_ENTITAS.md, «Состав и порядок фич»: фича модуля стоит в корневой фиче своего домена, Meta или Gameplay.
     def domain(namespace):
@@ -3120,7 +3143,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + saved_data(cwd) + new_constant(cwd) + nested_feature(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd) + dropped_base_class(cwd)
+    return code_problems + new_type_words(cwd) + saved_data(cwd) + new_constant(cwd) + nested_feature(cwd) + feature_owner(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd) + dropped_base_class(cwd)
 
 
 def self_test():
@@ -4424,6 +4447,27 @@ def self_test():
         stage(emit, "public class EmitTickSystem : IntervalExecuteSystem\n{\n}\n")
         assert not dropped_base_class(cwd), "A renamed base passes"
     print("dropped-base-class self-test ok")
+
+    with tempfile.TemporaryDirectory() as cwd:
+        def stage(path, source):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            subprocess.run(["git", "add", "--", path], cwd=cwd, check=True, capture_output=True)
+
+        subprocess.run(["git", "init", "-q"], cwd=cwd, check=True, capture_output=True)
+        stage("Assets/Code/Meta/ActualizeProgressState.cs", "public class ActualizeProgressState\n{\n    _feature = _systems.Create<ActualizationFeature>();\n}\n")
+        stage("Assets/Code/Meta/MetaFeature.cs", "public class MetaFeature : Feature\n{\n    Add(systems.Create<ActualizationFeature>());\n}\n")
+        stage("Assets/Code/Meta/EmitTickSystem.cs", "using Code.Meta.HeartsFeature;\npublic class EmitTickSystem\n{\n    // HeartsFeature\n    string _name = \"HeartsFeature\";\n}\n")
+        stage("Assets/Code/Tests/EditMode/HeartsSystem.cs", "public class HeartsSystem\n{\n    _feature = systems.Create<HeartsFeature>();\n}\n")
+        assert not feature_owner(cwd), "States, feature lists, tests, comments and usings pass"
+        stage("Assets/Code/Meta/ActualizeProgressSystem.cs", "public class ActualizeProgressSystem\n{\n    private readonly ActualizationFeature _feature;\n    _feature = systems.Create<ActualizationFeature>();\n    _feature.Execute();\n}\n")
+        problems = feature_owner(cwd)
+        assert len(problems) == 2 and all("внутри системы" in problem for problem in problems), problems
+        stage("Assets/Code/Meta/SimulationService.cs", "public class SimulationService\n{\n    private MetaFeature _feature;\n    _feature = new MetaFeature(systems);\n}\n")
+        problems = feature_owner(cwd)
+        assert len(problems) == 3 and "MetaFeature создаётся вне состояния игры" in problems[-1], problems
+    print("feature-owner self-test ok")
 
     component_lines = ["[Game, Meta] public class Gems : ISavedComponent { public int Value; }",
                        "[Game] public class DebugGems : IComponent { public int Value; }",
