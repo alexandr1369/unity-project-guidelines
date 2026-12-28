@@ -3008,19 +3008,26 @@ def nested_feature(cwd):
 
 FEATURE_TYPE = re.compile(r"\b([A-Z]\w*Feature)\b")
 FEATURE_CREATION = re.compile(r"\b(?:Create<|new )([A-Z]\w*Feature)(?:>\(|\()")
+FEATURE_BODY = re.compile(r"\boverride\s+(?:async\s+)?void\s+(Initialize|Execute|Cleanup|TearDown)\b")
 
 
 def feature_owner(cwd):
     # OPTIONAL_ENTITAS.md, «Состав и порядок фич»: система фичу не создаёт, не хранит и не прогоняет, поэтому любая фича
-    # в её файле лишняя. Остальные классы, кроме состояний игры и списков фич, фичи не создают.
+    # в её файле лишняя. Остальные классы, кроме состояний игры и списков фич, фичи не создают. Сама фича — только список
+    # систем, своего Execute у неё нет.
     found = []
     for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR"], cwd).split():
-        if (not path.endswith(".cs") or path.endswith(("State.cs", "Feature.cs"))
-                or any(part in f"/{path}" for part in CODE_EXCLUDES)):
+        if not path.endswith(".cs") or path.endswith("State.cs") or any(part in f"/{path}" for part in CODE_EXCLUDES):
             continue
         lines, system = blank_literals(run(["git", "show", f":{path}"], cwd)).split("\n"), path.endswith("System.cs")
         for number in sorted(added_lines(cwd, path)):
             line = lines[number - 1] if number <= len(lines) else ""
+            if path.endswith("Feature.cs"):
+                match = FEATURE_BODY.search(line)
+                if match:
+                    found.append(f"{path}:{number}: у фичи своё тело {match.group(1)}: фича — только список систем, новый шаг "
+                                 f"кадра — система в этом списке")
+                continue
             match = not re.match(r"\s*(?:using|namespace)\b", line) and (FEATURE_TYPE if system else FEATURE_CREATION).search(line)
             if match:
                 found.append(f"{path}:{number}: {match.group(1)} " + (
@@ -4467,6 +4474,9 @@ def self_test():
         stage("Assets/Code/Meta/SimulationService.cs", "public class SimulationService\n{\n    private MetaFeature _feature;\n    _feature = new MetaFeature(systems);\n}\n")
         problems = feature_owner(cwd)
         assert len(problems) == 3 and "MetaFeature создаётся вне состояния игры" in problems[-1], problems
+        stage("Assets/Code/Meta/ActualizationFeature.cs", "public class ActualizationFeature : Feature\n{\n    public override void Execute()\n    {\n        base.Execute();\n    }\n}\n")
+        problems = feature_owner(cwd)
+        assert len(problems) == 4 and any("у фичи своё тело Execute" in problem for problem in problems), problems
     print("feature-owner self-test ok")
 
     component_lines = ["[Game, Meta] public class Gems : ISavedComponent { public int Value; }",
