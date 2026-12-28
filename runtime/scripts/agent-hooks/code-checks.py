@@ -1906,13 +1906,16 @@ UI_SCRIPTS = {"fe87c0e1cc204ed48ad3b37840f39efc": "Image", "1344c3c82d62a2a41a35
               "4e29b1a8efbd4b44bb3f3716e73f07ff": "Button", "9085046f02f69544eb97fd06b6048fe2": "Toggle",
               "67db9e8f0e2ae9c40bc1e2b64352a6b4": "Slider", "1aa08ab6e0800fa44ae55d278d1423e3": "ScrollRect",
               "d199490a83bb2b844b9695cbf13b01ef": "InputField", "2da0c512f12947e489f739169773d7ca": "InputField",
-              "31a19414c41e5ae4aae2af33fee712f6": "Mask", "3312d7739989d2b4e91e6319e9a96d76": "Mask"}
+              "31a19414c41e5ae4aae2af33fee712f6": "Mask", "3312d7739989d2b4e91e6319e9a96d76": "Mask",
+              "30649d3a9faa99c48a7b1166b86bf2a0": "LayoutGroup", "59f8146938fff824cb5fd77236b75775": "LayoutGroup",
+              "8a8695521f0d02e499659fee002a26c2": "LayoutGroup"}
 UI_INTERACTIVE = {"Button": "button", "Toggle": "toggle", "Slider": "slider", "ScrollRect": "scroll", "InputField": "input"}
 UI_ROLE_COMPONENT = {role: component for component, role in UI_INTERACTIVE.items()}
 UI_ROLE_COMPONENT.update(image="Image", rawImage="RawImage", text="Text", mask="Mask")
 UI_NAME = re.compile(r"[A-Z][A-Za-z0-9]*_(screen|dialogue|container|item|button|toggle|slider|image|rawImage|particle|text"
                      r"|input|scroll|mask|point)")
-UnityNode = namedtuple("UnityNode", "name tag position father children rect classes raycast visible press")
+UnityNode = namedtuple("UnityNode", "name tag position father children rect classes raycast visible press box align")
+UI_BOX_KEYS = ("m_AnchorMin", "m_AnchorMax", "m_AnchoredPosition", "m_SizeDelta", "m_Pivot")
 
 
 def project_scripts(cwd):
@@ -1925,6 +1928,30 @@ def project_scripts(cwd):
         if guid:
             scripts[guid.group(1)] = path.rsplit("/", 1)[-1][:-len(".cs.meta")]
     return scripts
+
+
+def unity_box(transform):
+    # Якорь, середина от якоря и размер узла: (якорь x, якорь y, x, y, ширина, высота). У растянутого узла размер
+    # задаёт родитель, по префабу его не узнать — None.
+    found = [re.search(rf"^  {key}: \{{x: ([^,]+), y: ([^}}]+)\}}$", transform, re.M) for key in UI_BOX_KEYS]
+    if not all(found):
+        return None
+
+    low, high, position, size, pivot = [(float(match.group(1)), float(match.group(2))) for match in found]
+    if low != high:
+        return None
+
+    return (*low, *(position[axis] + (0.5 - pivot[axis]) * size[axis] for axis in (0, 1)), *size)
+
+
+def text_align(component):
+    # Край поля, к которому прижата надпись: left, right или "" у надписи по центру. У TMP это флаги, у Text — номер из девяти.
+    flags = re.search(r"^  m_HorizontalAlignment: (\d+)$", component, re.M)
+    if flags:
+        return {"1": "left", "4": "right"}.get(flags.group(1), "")
+
+    number = re.search(r"^    m_Alignment: (\d)$", component, re.M)
+    return ("left", "", "right")[int(number.group(1)) % 3] if number else ""
 
 
 def unity_nodes(text, scripts=None):
@@ -1954,7 +1981,7 @@ def unity_nodes(text, scripts=None):
         transform, source = body(fid), body(go) if go in objects else ""
         tag = re.search(r"^  m_TagString: (.*)$", source, re.M)
         name = re.search(r"^  m_Name: (.*)$", source, re.M)
-        classes, raycast, visible, press = [], [], False, None
+        classes, raycast, visible, press, align = [], [], False, None, ""
         for component in re.findall(r"^  - component: \{fileID: (-?\d+)\}", source, re.M):
             kind = objects.get(component, ("0",))[0]
             if kind == "223":
@@ -1973,6 +2000,8 @@ def unity_nodes(text, scripts=None):
                     and reference(body(component), "m_Sprite") != "0" \
                     and not re.search(r"^  m_Color: .*\ba: 0\}$", body(component), re.M):
                 visible = True
+            if cls == "Text":
+                align = text_align(body(component))
             if cls == "Button":
                 transition = re.search(r"^  m_Transition: (\d)$", body(component), re.M)
                 press = (transition.group(1) if transition else "1", owner.get(reference(body(component), "m_TargetGraphic")))
@@ -1980,7 +2009,8 @@ def unity_nodes(text, scripts=None):
         nodes[go] = UnityNode(name.group(1).strip().strip("'\"") if name else "?", tag.group(1).strip() if tag else "",
                               objects[go][2] + name.start(1) if name else objects[fid][2], owner.get(father),
                               tuple(owner.get(child, child) for child in re.findall(r"^  - \{fileID: (-?\d+)\}$", transform, re.M)),
-                              objects[fid][0] == "224", tuple(sorted(classes)), tuple(sorted(raycast)), visible, press)
+                              objects[fid][0] == "224", tuple(sorted(classes)), tuple(sorted(raycast)), visible, press,
+                              unity_box(transform), align)
     renames = {}
     for fid, (kind, _, start, end) in objects.items():
         if kind != "1001":
@@ -2005,6 +2035,9 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
     # «Состояния кнопок»: на нажатие отвечает видимое тело кнопки. Обводка под телом и прозрачный приёмник тапа темнеют
     # незаметно, переход None не отвечает совсем. Кнопка без спрайтов (catcher, чёрный фон «Нажмите, чтобы забрать») —
     # не картинка, на которую нажимают, ей отвечать нечем.
+    # «Раскладка»: иконка с надписью, которые вместе стоят посередине, лежат в группе. Ловится надпись, прижатая к краю
+    # своего поля: поле шире слова, и запас остаётся с одной стороны. Надпись по центру поля рядом с картинкой — счётчик
+    # с кристаллом на краю или подпись к превью, такие места смотрят глазами на всех языках.
     nodes, targets, renames = unity_nodes(text, scripts)
     previous = [unity_nodes(other, scripts) for other in previous_texts]
 
@@ -2013,6 +2046,7 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
 
     changed = {go for go, node in nodes.items() if not any(same(node, old[0].get(go), ("name", "classes", "raycast")) for old in previous)}
     grown = {go for go, node in nodes.items() if not any(same(node, old[0].get(go), ("children",)) for old in previous)}
+    moved = {go for go, node in nodes.items() if not any(same(node, old[0].get(go), ("box", "align")) for old in previous)}
 
     def chain(go):
         while go in nodes:
@@ -2050,7 +2084,7 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
                 report(go, "имя узла UI — `<Смысл>_<роль>` с суффиксом главной роли: `Close_button`, `Gems_container`")
         if go in changed and role and interactive and role not in interactive and role not in ("dialogue", "screen", "item"):
             report(go, f"на узле компонент роли _{interactive[0]}: имя по главной роли, а не по графике")
-        elif go in changed and UI_ROLE_COMPONENT.get(role) and UI_ROLE_COMPONENT[role] not in node.classes and "Script" not in node.classes:
+        elif go in changed and UI_ROLE_COMPONENT.get(role) and not {UI_ROLE_COMPONENT[role], "Script", "LayoutGroup"} & {*node.classes}:
             report(go, f"_{role} без компонента {UI_ROLE_COMPONENT[role]}: суффикс называет главную роль узла")
         if role in ("image", "rawImage", "text") and node.children and go in changed | grown:
             report(go, f"_{role} с детьми: узел с детьми называется _container, его картинка служит подложкой")
@@ -2085,6 +2119,31 @@ def ui_hierarchy_problems(text, previous_texts, scripts=None):
         if layers and transition != "3" and (transition == "0" or target not in layers or outline):
             report(go, "нажатия не видно: затемнение (Color Tint) ставится на тело кнопки `Body_image`, а не на обводку, "
                        "прозрачный слой или None")
+
+    def picture(go):
+        inside = [go, *(child for child in nodes[go].children if child in nodes)]
+        classes = {cls for link in inside for cls in nodes[link].classes}
+        return bool({"Image", "RawImage"} & classes) and not {"Text", *UI_INTERACTIVE} & classes
+
+    for go, node in nodes.items():
+        labels = [child for child in node.children if child in nodes and "Text" in nodes[child].classes]
+        if len(labels) != 1 or "LayoutGroup" in node.classes or not node.box or not nodes[labels[0]].align or not ui(go):
+            continue
+
+        label = nodes[labels[0]]
+        for icon in [child for child in node.children if child in nodes and child != labels[0] and picture(child)]:
+            boxes = nodes[icon].box, label.box
+            if not all(boxes) or any(box[0] != 0.5 for box in boxes) or boxes[0][1] != boxes[1][1] \
+                    or not (go in changed | grown or {icon, labels[0]} & (changed | moved)):
+                continue
+
+            (_, _, x, y, width, height), (_, _, label_x, label_y, label_width, label_height) = boxes
+            gap = abs(x - label_x) - (width + label_width) / 2
+            middle = (min(x - width / 2, label_x - label_width / 2) + max(x + width / 2, label_x + label_width / 2)) / 2
+            if abs(y - label_y) <= max(height, label_height) / 2 and -min(width, label_width) / 2 <= gap <= width \
+                    and abs(middle) <= node.box[4] / 10:
+                report(go, f"{nodes[icon].name} и {label.name} стоят посередине на своих координатах: слово другой длины уводит "
+                           "пару в сторону. Положи их в HorizontalLayoutGroup с выравниванием по центру")
 
     siblings = defaultdict(list)
     for go, node in nodes.items():
@@ -4645,8 +4704,9 @@ public void Execute()
     guids = {name: guid for guid, name in UI_SCRIPTS.items()}
     guids.update(Text="f4688fdb7df04437aeb418b961361dc5", Toggle="abcabcabcabcabcabcabcabcabcabc12")
 
-    def ui_prefab(nodes, instances=()):
+    def ui_prefab(nodes, instances=(), boxes=None):
         # nodes: (go, name, father, [(class, raycast, target)], tag); fileID трансформа — go + "1", компонентов — go + "2"…
+        # boxes: go -> (x, ширина) узла от середины родителя
         parts = ["%YAML 1.1\n"]
         for go, name, father, components, tag in nodes:
             children = [child for child, _, parent, _, _ in nodes if parent == go]
@@ -4655,7 +4715,9 @@ public void Execute()
                          + f"  m_Name: {name}\n  m_TagString: {tag}\n")
             parts.append(f"--- !u!224 &{go}1\nRectTransform:\n  m_GameObject: {{fileID: {go}}}\n  m_Children:"
                          + ("".join(f"\n  - {{fileID: {child}1}}" for child in children) if children else " []")
-                         + f"\n  m_Father: {{fileID: {father + '1' if father else 0}}}\n")
+                         + f"\n  m_Father: {{fileID: {father + '1' if father else 0}}}\n"
+                         + ("  m_AnchorMin: {{x: 0.5, y: 0.5}}\n  m_AnchorMax: {{x: 0.5, y: 0.5}}\n  m_AnchoredPosition: {{x: {}, y: 0}}\n"
+                            "  m_SizeDelta: {{x: {}, y: 100}}\n  m_Pivot: {{x: 0.5, y: 0.5}}\n".format(*boxes[go]) if go in (boxes or {}) else ""))
             for index, (cls, raycast, target, *extra) in enumerate(components):
                 parts.append(f"--- !u!114 &{go}{index + 2}\nMonoBehaviour:\n  m_GameObject: {{fileID: {go}}}\n  m_Enabled: 1\n"
                              f"  m_Script: {{fileID: 11500000, guid: {guids[cls]}, type: 3}}\n  m_RaycastTarget: {raycast}\n"
@@ -4715,6 +4777,22 @@ public void Execute()
     assert silent == [(0, "512"), (0, "522"), (0, "532"), (1, "512"), (1, "522"), (2, "512"), (2, "522")], silent
     assert not ui_hierarchy_problems(purchase_button(1, "522"), [purchase_button(1, "522")], {}), "An untouched button is left to the audit"
     assert ui_hierarchy_problems(purchase_button(1, "522"), [purchase_button(1, "532")], {}), "A moved target is checked"
+
+    def plaque(align, icon=(-124, 97), label=(108, 336), group=(), width=600):
+        # 60 — плашка, 61 — иконка, 62 — название
+        return ui_prefab([("60", "Name_container", None, [image, *group], "Untagged"), ("61", "Icon_image", "60", [image], "Untagged"),
+                          ("62", "Name_text", "60", [("Text", 0, 0, align)], "Untagged")], boxes={"60": (0, width), "61": icon, "62": label})
+
+    left, center = "  m_HorizontalAlignment: 1\n", "  m_HorizontalAlignment: 2\n"
+    assert [message.split(": ")[0] for _, message in ui_hierarchy_problems(plaque(left), [], {})] == ["Name_container"], \
+        "A centered icon with a label pinned to the edge of its field moves with every translation"
+    assert ui_hierarchy_problems(plaque("    m_Alignment: 3\n"), [], {}), "A legacy Text keeps its alignment as one of nine numbers"
+    assert not ui_hierarchy_problems(plaque(left, group=[("LayoutGroup", 0, 0)]), [], {}), "A pair inside a layout group passes"
+    assert not ui_hierarchy_problems(plaque(center, icon=(-94, 94), label=(29, 120), width=282), [], {}), "A counter with a gem on the pill edge passes"
+    assert not ui_hierarchy_problems(plaque(left, icon=(-310, 60), label=(-74, 380), width=744), [], {}), "A settings row at the left edge passes"
+    assert not ui_hierarchy_problems(plaque(left, icon=(336, 103), label=(-206, 312), width=860), [], {}), "A check mark at the far edge passes"
+    assert not ui_hierarchy_problems(plaque(left), [plaque(left)], {}), "An untouched legacy pair is left to the audit"
+    assert ui_hierarchy_problems(plaque(left), [plaque(left, label=(110, 336))], {}), "A moved label is checked"
     prefab_root_canvas = ui_prefab([("30", "Curtain", None, [], "Untagged"), ("31", "Cloud1", "30", [image], "Untagged")])
     assert [message.split(": ")[0] for _, message in ui_hierarchy_problems(prefab_root_canvas, [], {})] == ["Curtain/Cloud1"]
 
