@@ -2577,6 +2577,45 @@ def execute_lengths(source):
             if method["name"] == "Execute" and not method["expression"]]
 
 
+CLASS_HEAD = re.compile(r"^\s*(?:\[[^\]]*\]\s*)*(?:(?:public|internal|private|protected|abstract|sealed|static|partial)\s+)*"
+                        r"class\s+(\w+)(?:<[^>{]*>)?\s*(?::\s*([\w.]+))?", re.M)
+
+
+def class_bases(source):
+    return {name: base.split(".")[-1] for name, base in CLASS_HEAD.findall(blank_literals(source))}
+
+
+def dropped_base_class(cwd):
+    # ARCHITECTURE_GUIDELINES.md, «Сначала существующее решение»: новый случай ставят рядом с принятым устройством, а само
+    # устройство остаётся. Ловит класс, с которого правка сняла базовый класс проекта. Наследник прежнего базового проходит.
+    approved, found = approvals(cwd, "base-classes"), []
+    revisions = [revision for revision in ("HEAD", merge_head(cwd)) if revision]
+
+    def ancestors(name):
+        chain = []
+        while name and name not in chain:
+            chain.append(name)
+            files = run(["git", "grep", "--cached", "-l", "-w", f"class {name}", "--", "*.cs"], cwd).splitlines()
+            name = next(filter(None, (class_bases(run(["git", "show", f":{file}"], cwd)).get(name) for file in files)), "")
+        return chain
+
+    for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=M"], cwd).split():
+        if not path.endswith(".cs") or any(part in f"/{path}" for part in CODE_EXCLUDES):
+            continue
+        source = run(["git", "show", f":{path}"], cwd)
+        before = [class_bases(run(["git", "show", f"{revision}:{path}"], cwd)) for revision in revisions]
+        for name, base in class_bases(source).items():
+            old = before[0].get(name)
+            if (not old or name in approved or re.match(r"I[A-Z]", old) or any(bases.get(name) == base for bases in before)
+                    or old in ancestors(base) or not run(["git", "grep", "--cached", "-l", "-w", f"class {old}", "--", "*.cs"], cwd)):
+                continue
+            number = next(i for i, line in enumerate(source.split("\n"), 1) if re.search(rf"\bclass {name}\b", line))
+            found.append(f"{path}:{number}: {name} больше не наследует {old}: новый случай ставь отдельным шагом рядом, а принятое "
+                         f"устройство оставь как было. Если без этого нельзя, сначала спроси владельца, а после согласия запиши его: "
+                         f"`python3 -B {shlex.quote(os.path.realpath(__file__))} --approve-base {name} \"владелец согласился, потому что …\"`")
+    return found
+
+
 def execute_length(cwd):
     # OPTIONAL_ENTITAS.md, «Системы»: тело Execute — не больше 30 строк, считая пустые строки и внутренние скобки.
     # Ловит Execute, который правка удлинила сверх предела или создала таким; прежняя длина, которую правка не растит, не мешает.
@@ -3081,7 +3120,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + saved_data(cwd) + new_constant(cwd) + nested_feature(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd)
+    return code_problems + new_type_words(cwd) + saved_data(cwd) + new_constant(cwd) + nested_feature(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd) + dropped_base_class(cwd)
 
 
 def self_test():
@@ -4352,6 +4391,40 @@ def self_test():
         assert not execute_length(cwd), "Tests stay out"
     print("execute-length self-test ok")
 
+    with tempfile.TemporaryDirectory() as cwd:
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+        def stage(path, source):
+            file = Path(cwd, path)
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(source)
+            git("add", "--", path)
+
+        emit = "Assets/Code/Simulation/Systems/EmitTickSystem.cs"
+        timer = "Assets/Code/Infrastructure/TimerExecuteSystem.cs"
+        git("init", "-q")
+        stage(timer, "public abstract class TimerExecuteSystem : IExecuteSystem\n{\n}\n")
+        stage(emit, "public class EmitTickSystem : TimerExecuteSystem\n{\n}\n")
+        stage("Assets/Code/View.cs", "public class View : MonoBehaviour\n{\n}\n")
+        git("-c", "core.hooksPath=/dev/null", "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid", "commit", "-qm", "Fixture")
+        stage(emit, "public class EmitTickSystem : IExecuteSystem\n{\n}\n")
+        problems = dropped_base_class(cwd)
+        assert len(problems) == 1 and "EmitTickSystem больше не наследует TimerExecuteSystem" in problems[0], problems
+        stage(emit, "public class EmitTickSystem\n{\n}\n")
+        assert len(dropped_base_class(cwd)) == 1, "A class left without any base is caught too"
+        stage("Assets/Code/Infrastructure/PauseTimerSystem.cs", "public abstract class PauseTimerSystem : TimerExecuteSystem\n{\n}\n")
+        stage(emit, "public class EmitTickSystem : PauseTimerSystem\n{\n}\n")
+        assert not dropped_base_class(cwd), "An heir of the former base passes"
+        stage(emit, "public class EmitTickSystem : TimerExecuteSystem, ICleanupSystem\n{\n}\n")
+        stage("Assets/Code/View.cs", "public class View\n{\n}\n")
+        assert not dropped_base_class(cwd), "An added interface and an engine base stay out"
+        stage(timer, "public abstract class IntervalExecuteSystem : IExecuteSystem\n{\n}\n")
+        stage("Assets/Code/Infrastructure/PauseTimerSystem.cs", "public abstract class PauseTimerSystem : IntervalExecuteSystem\n{\n}\n")
+        stage(emit, "public class EmitTickSystem : IntervalExecuteSystem\n{\n}\n")
+        assert not dropped_base_class(cwd), "A renamed base passes"
+    print("dropped-base-class self-test ok")
+
     component_lines = ["[Game, Meta] public class Gems : ISavedComponent { public int Value; }",
                        "[Game] public class DebugGems : IComponent { public int Value; }",
                        "[Game, Meta] public class Id : IComponent { [PrimaryEntityIndex] public int Value; }",
@@ -4916,5 +4989,7 @@ if __name__ == "__main__":
         approve("saved-data", sys.argv[2], sys.argv[3], os.getcwd())
     elif len(sys.argv) == 4 and sys.argv[1] == "--approve-const":
         approve("constants", sys.argv[2], sys.argv[3], os.getcwd())
+    elif len(sys.argv) == 4 and sys.argv[1] == "--approve-base":
+        approve("base-classes", sys.argv[2], sys.argv[3], os.getcwd())
     else:
         print("\n".join(violations(sys.argv[1] if len(sys.argv) > 1 else ".")))
