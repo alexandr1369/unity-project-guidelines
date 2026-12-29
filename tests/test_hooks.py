@@ -368,6 +368,23 @@ class HookTests(unittest.TestCase):
         self.assertIn("Новые имена в коммите: FlightComponent", output)
         self.assertIn("Новые компоненты: FlightComponent", output)
 
+    def test_commit_with_new_simulation_system_asks_to_measure_return(self):
+        file = self.repo / "Assets/Code/SimulationFeature.cs"
+        list_of = lambda *systems: "\n".join(f"Add(systems.Create<{system}>());" for system in systems) + "\n"
+        for systems, expected in ((("HeartsSystem",), "HeartsSystem"), (("IncomeSystem", "HeartsSystem"), "IncomeSystem"),
+                                  (("HeartsSystem", "IncomeSystem"), None)):
+            file.write_text(list_of(*systems))
+            self.git("add", "--", str(file))
+            self.git("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                     "-c", "user.name=Hook test", "-c", "user.email=hook@example.invalid", "commit", "-qm", "Изменил симуляцию")
+            output = json.loads(self.hook('git commit -m "Изменил симуляцию"', script="pr-description-reminder.py",
+                                         tool_response={"exit_code": 0}))["hookSpecificOutput"]["additionalContext"]
+            with self.subTest(systems=systems):
+                if expected:
+                    self.assertIn(f"Новое в симуляции: {expected}. ", output)
+                else:
+                    self.assertNotIn("Новое в симуляции", output)
+
     def test_unrelated_post_tool_command_does_not_inject_commit_self_check(self):
         self.assertEqual(self.hook("git status --short", script="pr-description-reminder.py",
                                   tool_response={"exit_code": 0}), "")

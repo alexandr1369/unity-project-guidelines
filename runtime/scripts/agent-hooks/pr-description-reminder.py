@@ -110,6 +110,15 @@ def new_components(cwd):
     return components
 
 
+def new_simulation_systems(cwd):
+    # STATE_FLOW_AND_ASYNC.md, «Возврат в игру после долгого отсутствия»: досчёт растёт со списком симуляции, его меряют заново.
+    if len(run(["git", "rev-list", "--parents", "-n", "1", "HEAD"], cwd).stdout.split()) > 2:
+        return []
+    change = run(["git", "show", "--format=", "-U0", "HEAD", "--", "*/SimulationFeature.cs"], cwd).stdout
+    added, removed = (re.findall(rf"^\{sign}.*\bCreate<(\w+System)>", change, re.M) for sign in "+-")
+    return [system for system in added if system not in removed]
+
+
 def merged_branches(cwd):
     # GIT_WORKFLOW.md, «После merge»: влитые task-ветки удаляются, а не копятся. Ветки чужих worktree не трогаем.
     # На сервере предлагаем только ветки origin: удаление идёт через него, а у другого remote main — основная
@@ -249,6 +258,7 @@ cwd = command_directory(command[:operation.end()], cwd)
 if is_commit and not is_push and not is_pr_create:
     names = new_type_names(cwd) if success is True else []
     components = new_components(cwd) if success is True else []
+    simulated = new_simulation_systems(cwd) if success is True else []
     guidelines = guidelines_path("AI_COLLABORATION_GUIDELINES.md")
     messages = ["После команды коммита: до push и отчёта о готовности пройди итоговый diff целиком по разделам "
                 "«Самопроверка перед отчётом» и «Выводы из замечаний владельца» в " + guidelines + "."]
@@ -266,6 +276,11 @@ if is_commit and not is_push and not is_pr_create:
             "компонент, группу, состояние действия. Карточка ГД, которая его просит, ответом не считается. "
             "Нашёлся — новый компонент не нужен: CoinsMoved дублировал Animating с FromSlotId/ToSlotId "
             "у принятого хода. Не нашёлся — назови владельца, кто ставит, кто читает и когда он умирает (OPTIONAL_ENTITAS.md, «Новые компоненты и генерация Jenny»).")
+    if simulated:
+        messages.append(
+            "Новое в симуляции: " + ", ".join(simulated) + ". Пропущенное время теперь считается дольше: до передачи замерь на слабом "
+            "устройстве досчёт ночи, суток и предела. Ночь подошла к секунде — пора закрывать возврат шторкой, порядок и подводные камни "
+            "записаны в STATE_FLOW_AND_ASYNC.md, «Возврат в игру после долгого отсутствия».")
     print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": " ".join(messages)}}, ensure_ascii=False))
     sys.exit(0)
 

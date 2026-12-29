@@ -45,7 +45,7 @@ description: Применяй общие правила команды при р
 | Оформление и написание кода | [CODE_STYLE.md](CODE_STYLE.md) |
 | Git: ветки, коммиты, pull request, ревью, merge | [GIT_WORKFLOW.md](GIT_WORKFLOW.md) |
 | Организация работы ассистента, задачи, ревью, проверки | [AI_COLLABORATION_GUIDELINES.md](AI_COLLABORATION_GUIDELINES.md) |
-| Состояния, async, отмена, загрузка | [STATE_FLOW_AND_ASYNC.md](STATE_FLOW_AND_ASYNC.md) |
+| Состояния, async, отмена, загрузка, возврат в свёрнутую игру | [STATE_FLOW_AND_ASYNC.md](STATE_FLOW_AND_ASYNC.md) |
 | Тесты | [TESTING_STRATEGY.md](TESTING_STRATEGY.md) |
 | Unity UI, иерархия и именование объектов | [UI_HIERARCHY_GUIDELINES.md](UI_HIERARCHY_GUIDELINES.md) |
 | Игровая и UI-анимация, последовательность, тайминги и ввод | [ANIMATION_GUIDELINES.md](ANIMATION_GUIDELINES.md) |
