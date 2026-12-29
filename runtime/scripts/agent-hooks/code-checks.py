@@ -3043,12 +3043,15 @@ FEATURE_BODY = re.compile(r"\boverride\s+(?:async\s+)?void\s+(Initialize|Execute
 def feature_owner(cwd):
     # OPTIONAL_ENTITAS.md, «Состав и порядок фич»: система фичу не создаёт, не хранит и не прогоняет, поэтому любая фича
     # в её файле лишняя. Остальные классы, кроме состояний игры и списков фич, фичи не создают. Сама фича — только список
-    # систем, своего Execute у неё нет.
+    # систем, своего Execute у неё нет. Список из одной другой фичи — лишняя обёртка: второе имя у того же набора.
     found = []
     for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR"], cwd).split():
         if not path.endswith(".cs") or path.endswith("State.cs") or any(part in f"/{path}" for part in CODE_EXCLUDES):
             continue
         lines, system = blank_literals(run(["git", "show", f":{path}"], cwd)).split("\n"), path.endswith("System.cs")
+        parts = [(number, part) for number, line in enumerate(lines, 1) for part in re.findall(r"\bAdd\(\s*\w+\.Create<(\w+)>", line)]
+        if path.endswith("Feature.cs") and len(parts) == 1 and parts[0][1].endswith("Feature"):
+            found.append(f"{path}:{parts[0][0]}: в списке одна строка, и это {parts[0][1]}: обёртка лишняя, создавай {parts[0][1]} напрямую")
         for number in sorted(added_lines(cwd, path)):
             line = lines[number - 1] if number <= len(lines) else ""
             if path.endswith("Feature.cs"):
@@ -4511,7 +4514,8 @@ def self_test():
 
         subprocess.run(["git", "init", "-q"], cwd=cwd, check=True, capture_output=True)
         stage("Assets/Code/Meta/ActualizeProgressState.cs", "public class ActualizeProgressState\n{\n    _feature = _systems.Create<ActualizationFeature>();\n}\n")
-        stage("Assets/Code/Meta/MetaFeature.cs", "public class MetaFeature : Feature\n{\n    Add(systems.Create<ActualizationFeature>());\n}\n")
+        stage("Assets/Code/Meta/MetaFeature.cs", "public class MetaFeature : Feature\n{\n    Add(systems.Create<EmitTickSystem>(1f));\n    Add(systems.Create<SimulationFeature>());\n}\n")
+        stage("Assets/Code/Meta/CoinsFeature.cs", "public class CoinsFeature : Feature\n{\n    Add(systems.Create<RefreshCoinsSystem>());\n}\n")
         stage("Assets/Code/Meta/EmitTickSystem.cs", "using Code.Meta.HeartsFeature;\npublic class EmitTickSystem\n{\n    // HeartsFeature\n    string _name = \"HeartsFeature\";\n}\n")
         stage("Assets/Code/Tests/EditMode/HeartsSystem.cs", "public class HeartsSystem\n{\n    _feature = systems.Create<HeartsFeature>();\n}\n")
         assert not feature_owner(cwd), "States, feature lists, tests, comments and usings pass"
@@ -4524,6 +4528,9 @@ def self_test():
         stage("Assets/Code/Meta/ActualizationFeature.cs", "public class ActualizationFeature : Feature\n{\n    public override void Execute()\n    {\n        base.Execute();\n    }\n}\n")
         problems = feature_owner(cwd)
         assert len(problems) == 4 and any("у фичи своё тело Execute" in problem for problem in problems), problems
+        stage("Assets/Code/Meta/ActualizationFeature.cs", "public class ActualizationFeature : Feature\n{\n    Add(systems.Create<SimulationFeature>());\n}\n")
+        problems = feature_owner(cwd)
+        assert len(problems) == 4 and any("это SimulationFeature: обёртка лишняя" in problem for problem in problems), problems
     print("feature-owner self-test ok")
 
     component_lines = ["[Game, Meta] public class Gems : ISavedComponent { public int Value; }",
