@@ -132,7 +132,7 @@ def executable_lines(lines, start, end):
     return sum(1 for line in lines[start:end] if line.strip() and not line.strip().startswith("//") and line.strip() not in ("{", "}"))
 
 
-JUMP_STATEMENT = re.compile(r"(return|continue|break|throw|goto|yield break)\b")
+JUMP_STATEMENT = re.compile(r"(return|continue|break|throw|goto|yield break|_\w*[sS]tateMachine\.Enter)\b")
 SWITCH_LABEL = re.compile(r"(?:case\b.*|default)\s*:")
 
 
@@ -154,6 +154,7 @@ def jump_spacing(lines, added):
     # Строки считаются по экрану: инициализатор объекта или цепочка на несколько строк — уже не «две строки».
     # Блок — тело в фигурных скобках или секция case в switch; тело if без скобок блоком не считается.
     # Блок, уже поделённый пустой строкой, может кончаться шагом «одна строка и переход» вплотную.
+    # Переход в следующий state последней инструкцией блока — такой же выход; в середине блока это обычный вызов.
     for index, line in enumerate(lines):
         text = line.strip()
         jump = JUMP_STATEMENT.match(text)
@@ -184,7 +185,7 @@ def jump_spacing(lines, added):
                 break
             statement_end += 1
         before = executable_lines(lines, start + 1, index)
-        if before == 0:
+        if before == 0 or jump.group(1).endswith("Enter") and executable_lines(lines, statement_end + 1, end):
             continue
         jump_lines = executable_lines(lines, index, statement_end + 1)
         count = before + jump_lines
@@ -3204,6 +3205,10 @@ def self_test():
     assert list(jump_spacing(finished_step[:6] + ["    Notify();"] + finished_step[6:], {8})), "Two lines after a blank line need a blank line"
     nested_blank = ["{", "    if (ready)", "    {", "        Apply();", "", "        Notify();", "    }", "    break;", "}"]
     assert list(jump_spacing(nested_blank, {8})), "A blank line inside a nested block does not split the outer block"
+    state_exit = ["{", "    ActualizeProgress();", "    _saveLoadService.SaveProgress();", "    _stateMachine.Enter<ServicesWarmupState>();", "}"]
+    assert list(jump_spacing(state_exit, {4})), "Entering the next state after two steps needs a blank line"
+    assert not list(jump_spacing(state_exit[:3] + [""] + state_exit[3:], {5})), "A blank line before entering the next state is expected"
+    assert not list(jump_spacing(state_exit[:4] + ["    UpdateView();", "}"], {4})), "Entering a state in the middle of a block is an ordinary call"
     wrapped = [
         ["if", "    (ready) return;"],
         ["service.Do", "    (first, second);"],
