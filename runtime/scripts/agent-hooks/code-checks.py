@@ -2956,6 +2956,33 @@ def saved_data(cwd):
     return found
 
 
+def saved_key(cwd):
+    # ARCHITECTURE_GUIDELINES.md, «Сохранение состояния сущностей»: каждое слово имени поля даёт ключу сейва свою первую букву.
+    # Проверяется только новый ключ: поле под прежним ключом и перенесённая пара «имя — ключ» молчат.
+    paths = [path for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AM"], cwd).split()
+             if path.endswith(".cs") and "/Progress/Data/" in path]
+    if not paths:
+        return []
+    revisions = [revision for revision in ("HEAD", "MERGE_HEAD", "refs/remotes/origin/HEAD")
+                 if run(["git", "rev-parse", "-q", "--verify", revision], cwd).strip()]
+    known = {pair for revision in revisions
+             for pair in saved_fields(run(["git", "grep", "-h", "JsonProperty", revision, "--", "*/Progress/Data/*.cs"], cwd)).values()}
+    found = []
+    for path in paths:
+        added = added_lines(cwd, path)
+        previous = {key for revision in revisions for _, key in saved_fields(run(["git", "show", f"{revision}:{path}"], cwd)).values()}
+        for number, (name, key) in saved_fields(run(["git", "show", f":{path}"], cwd)).items():
+            if number not in added or key == name or key in previous or (name, key) in known:
+                continue
+            words = camel_words(name)
+            starts = "".join("(?:" + "|".join(word[:end] for end in range(len(word), 0, -1)) + ")" for word in words)
+            if not re.fullmatch(starts, key, re.I):
+                found.append(f"{path}:{number}: ключ «{key}» поля {name} собран не из всех слов имени: по первым буквам это "
+                             f"«{''.join(word[0] for word in words).lower()}», при совпадении с соседним ключом добавь следующую букву "
+                             f"отличающегося слова. Исправь сейчас: после первой сборки замена ключа — это перевод сохранений")
+    return found
+
+
 CONSTANT = re.compile(r"\b(?:const\s+[\w.]+|static\s+readonly\s+(?:int|float|double|long|string|Vector[234]|Color(?:32)?|TimeSpan))\s+(\w+)\s*=\s*(?!Shader\.|Animator\.)\S")
 FIXED_CONSTANT = re.compile(r"_(?:PATH|KEY|ID|SCENE_NAME)$|^NO_|_IN_(?:SECOND|MINUTE|HOUR|DAY)$|^FULL_PERCENT$")
 
@@ -3151,7 +3178,7 @@ def violations(cwd):
 
     restored = restored_pr_base_paths(cwd, found)
     code_problems = [message for path, messages in found.items() if path not in restored for message in messages]
-    return code_problems + new_type_words(cwd) + saved_data(cwd) + new_constant(cwd) + nested_feature(cwd) + feature_owner(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd) + dropped_base_class(cwd)
+    return code_problems + new_type_words(cwd) + saved_data(cwd) + saved_key(cwd) + new_constant(cwd) + nested_feature(cwd) + feature_owner(cwd) + foreign_domain_feature(cwd) + untranslated_terms(cwd) + noneof_marker(cwd) + system_direct_save(cwd) + direct_throw(cwd) + duplicate_save_stage(cwd) + unread_internal(cwd) + unread_private_field(cwd) + enum_owner_folder(cwd) + type_head_word(cwd) + vendor_package_files(cwd) + foreign_app_config(cwd) + sibling_module(cwd) + audio_preload(cwd) + audio_prewarm(cwd) + video_size(cwd) + editor_root_tag(cwd) + ui_hierarchy(cwd) + execute_length(cwd) + dropped_base_class(cwd)
 
 
 def self_test():
@@ -3986,6 +4013,17 @@ def self_test():
         stage(entities, board + '    [JsonProperty("lds")] public List<int> LastMoveDealSlots = new();\n    public int Moves { get; set; }\n')
         found = saved_data(cwd)
         assert ["LastMoveDealSlots" in found[0], "Moves" in found[1], "PreDealBoardSlotSnapshots" in found[1]] == [True] * 3, found
+        found = saved_key(cwd)
+        assert len(found) == 1 and "«lmds»" in found[0], "A key that skips a word is unreadable, a field without a key is saved under its own name"
+        stage(entities, board + '    [JsonProperty("lmds")] public List<int> LastMoveDealSlots;\n    [JsonProperty("lmsls")] public List<int> LastMoveSlots;\n')
+        assert saved_key(cwd) and "«lms»" in saved_key(cwd)[0], "A letter that belongs to no word is not allowed"
+        stage(entities, board + '    [JsonProperty("lms")] public int LastMoveSlot;\n    [JsonProperty("lmst")] public int LastMoveStart;\n')
+        assert not saved_key(cwd), "Every word gives its first letter, a clashing key takes the next one"
+        stage(entities, board.replace("PreDealBoardSlotSnapshots", "BoardBeforeDeal"))
+        assert not saved_key(cwd), "The key that is already in the save stays"
+        stage(entities, "")
+        stage("src/game/Assets/Code/Progress/Data/BoardData.cs", board)
+        assert not saved_key(cwd), "A moved field keeps its key"
     print("saved-data self-test ok")
 
     with tempfile.TemporaryDirectory() as cwd:
