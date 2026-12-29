@@ -3037,18 +3037,21 @@ def nested_feature(cwd):
 
 FEATURE_TYPE = re.compile(r"\b([A-Z]\w*Feature)\b")
 FEATURE_CREATION = re.compile(r"\b(?:Create<|new )([A-Z]\w*Feature)(?:>\(|\()")
+FEATURE_MEMBER = re.compile(r"^\s*(?:private|protected|internal|public)\b[^(=]*?\b([A-Z]\w*Feature)\s+\w+\s*[;={]")
 FEATURE_BODY = re.compile(r"\boverride\s+(?:async\s+)?void\s+(Initialize|Execute|Cleanup|TearDown)\b")
 
 
 def feature_owner(cwd):
     # OPTIONAL_ENTITAS.md, «Состав и порядок фич»: система фичу не создаёт, не хранит и не прогоняет, поэтому любая фича
-    # в её файле лишняя. Остальные классы, кроме состояний игры и списков фич, фичи не создают. Сама фича — только список
-    # систем, своего Execute у неё нет. Список из одной другой фичи — лишняя обёртка: второе имя у того же набора.
+    # в её файле лишняя. Сервис создаёт фичу на время одного прогона и полем не держит. Остальные классы, кроме состояний
+    # игры и списков фич, фичи не создают. Сама фича — только список систем, своего Execute у неё нет. Список из одной
+    # другой фичи — лишняя обёртка: второе имя у того же набора.
     found = []
     for path in run(["git", "diff", "--cached", "--name-only", "--diff-filter=AMR"], cwd).split():
         if not path.endswith(".cs") or path.endswith("State.cs") or any(part in f"/{path}" for part in CODE_EXCLUDES):
             continue
-        lines, system = blank_literals(run(["git", "show", f":{path}"], cwd)).split("\n"), path.endswith("System.cs")
+        lines = blank_literals(run(["git", "show", f":{path}"], cwd)).split("\n")
+        system, service = path.endswith("System.cs"), path.endswith("Service.cs")
         parts = [(number, part) for number, line in enumerate(lines, 1) for part in re.findall(r"\bAdd\(\s*\w+\.Create<(\w+)>", line)]
         if path.endswith("Feature.cs") and len(parts) == 1 and parts[0][1].endswith("Feature"):
             found.append(f"{path}:{parts[0][0]}: в списке одна строка, и это {parts[0][1]}: обёртка лишняя, создавай {parts[0][1]} напрямую")
@@ -3060,11 +3063,13 @@ def feature_owner(cwd):
                     found.append(f"{path}:{number}: у фичи своё тело {match.group(1)}: фича — только список систем, новый шаг "
                                  f"кадра — система в этом списке")
                 continue
-            match = not re.match(r"\s*(?:using|namespace)\b", line) and (FEATURE_TYPE if system else FEATURE_CREATION).search(line)
+            owned = FEATURE_TYPE if system else FEATURE_MEMBER if service else FEATURE_CREATION
+            match = not re.match(r"\s*(?:using|namespace)\b", line) and owned.search(line)
             if match:
                 found.append(f"{path}:{number}: {match.group(1)} " + (
                     "внутри системы: система фичу не создаёт, не хранит и не прогоняет, для кадра это один шаг" if system else
-                    "создаётся вне состояния игры: фичу создаёт состояние или корневая фича через Add"))
+                    "хранится в сервисе: создай её перед прогоном и убери сразу после" if service else
+                    "создаётся вне состояния игры: фичу создаёт состояние, корневая фича через Add или сервис на время прогона"))
     return found
 
 
@@ -4523,6 +4528,11 @@ def self_test():
         problems = feature_owner(cwd)
         assert len(problems) == 2 and all("внутри системы" in problem for problem in problems), problems
         stage("Assets/Code/Meta/SimulationService.cs", "public class SimulationService\n{\n    private MetaFeature _feature;\n    _feature = new MetaFeature(systems);\n}\n")
+        problems = feature_owner(cwd)
+        assert len(problems) == 3 and "MetaFeature хранится в сервисе" in problems[-1], problems
+        stage("Assets/Code/Meta/SimulationService.cs", "public class SimulationService\n{\n    public void Initialize(MetaFeature feature)\n    {\n        SimulationFeature simulationFeature = _systems.Create<SimulationFeature>();\n    }\n}\n")
+        assert len(feature_owner(cwd)) == 2, "A service may create a feature for one run"
+        stage("Assets/Code/Meta/SimulationRunner.cs", "public class SimulationRunner\n{\n    _feature = new MetaFeature(systems);\n}\n")
         problems = feature_owner(cwd)
         assert len(problems) == 3 and "MetaFeature создаётся вне состояния игры" in problems[-1], problems
         stage("Assets/Code/Meta/ActualizationFeature.cs", "public class ActualizationFeature : Feature\n{\n    public override void Execute()\n    {\n        base.Execute();\n    }\n}\n")
