@@ -103,15 +103,9 @@ prompt = data.get("prompt") or ""
 reminders = []
 session = data.get("session_id") or data.get("sessionId") or ""
 cwd = data.get("cwd") or os.getcwd()
-audit = audit_due.context(cwd, session, refresh=False, repeat=False)
-if audit:
-    reminders.append(audit)
-sprites = audit_due.sprites_context(cwd, session)
-if sprites:
-    reminders.append(sprites)
-deferred = deferred_reminder(cwd)
-if deferred:
-    reminders.append(deferred)
+# Списки, которые идут к каждому сообщению, стоят последними: от длинного ответа хука ассистент видит только начало,
+# и раздел по словам владельца не должен оказаться за обрывом.
+background = [audit_due.context(cwd, session, refresh=False, repeat=False), audit_due.sprites_context(cwd, session), deferred_reminder(cwd)]
 if reports_pr_completion(prompt):
     reminders.append(next_review_reminder())
     reminders.append(tracker_reminder())
@@ -122,7 +116,8 @@ elif mentions_tracker_task(prompt):
 summary = BUILD_SUMMARY.search(prompt)
 if summary:
     reminders.append("Если речь о сводке билда для команды, пиши её строго по образцу из раздела ниже "
-                     "и перед отдачей сверь с ним заголовок, пункты и пометку.\n\n"
+                     "и перед отдачей сверь с ним заголовок, пункты и пометку. Названия в прямых кавычках, без «ёлочек», двоеточий и тире; "
+                     "«Добавили», «Обновили» и «Исправили» выбирай по тому, что было в прошлом билде.\n\n"
                      + section(BUILD_SUMMARY_SECTION, "UNITY_BUILD_GUIDELINES.md"))
 if asks_questions(prompt):
     reminders.append("Владелец просит вопросы. Каждый вопрос до отдачи проверь по правилам ниже глазами ГД, который видит его впервые.\n\n"
@@ -140,6 +135,7 @@ if SELF_CHECK.search(prompt):
 if FEEDBACK.search(prompt):
     reminders.append("При обработке замечаний и объяснений владельца сам обновляй правила и проверяй их тем же заходом, что и фикс.\n\n"
                      + section(FEEDBACK_SECTION))
+reminders += filter(None, background)
 if not reminders:
     sys.exit(0)
 

@@ -268,6 +268,23 @@ class HookTests(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assertNotIn("Сводка билда", self.hook("", script="prompt-reminders.py", prompt=prompt))
 
+    def test_build_summary_with_document_signs_is_returned(self):
+        def stop(text, active=False):
+            event = {"hook_event_name": "Stop", "stop_hook_active": active, "last_assistant_message": text}
+            return subprocess.run([sys.executable, "-B", str(SCRIPTS / "summary-guard.py")], input=json.dumps(event),
+                                  capture_output=True, text=True, timeout=10, check=True).stdout
+
+        summary = "Сводка для команды:\n\n```text\nБилдик 26 в сторе для тестеров!\n\n%s\n```\nВ МР 349: камера."
+        for line in ("Обновили смолу: закрывает трей", "Добавили кнопку «Сдаться»", "Исправили жизни — время идет"):
+            with self.subTest(line=line):
+                self.assertEqual(json.loads(stop(summary % line))["decision"], "block")
+                self.assertEqual(stop(summary % line, active=True), "")
+        self.assertEqual(stop(summary % 'Добавили кнопку "Сдаться" (ссылка https://play.google.com)'), "")
+        self.assertEqual(stop("```text\nВопросы к ГД: «Мы за а)»\n```"), "")
+        guidelines = (ROOT / "skills" / "unity-project-guidelines" / "UNITY_BUILD_GUIDELINES.md").read_text(encoding="utf-8")
+        self.assertIn("  Билдик 20 в сторе для тестеров!", guidelines)
+        self.assertEqual(stop(guidelines), "")
+
     def test_owner_asking_himself_does_not_inject_questions_rules(self):
         prompts = ["Хотел спросить, почему упал билд", "Спросить хочу, всё ли собралось",
                    "Покажи сообщение в консоли после запуска"]
@@ -1149,14 +1166,14 @@ class RuntimePackageTests(unittest.TestCase):
 
     def test_claude_main_plugin_points_once_to_same_runtime(self):
         handlers = self.handlers(ROOT / ".claude-plugin" / "plugin.json", ROOT)
-        self.assertEqual(len(handlers), 8)
+        self.assertEqual(len(handlers), 9)
         commands = [shlex.split(handler["command"].replace("${CLAUDE_PLUGIN_ROOT}", str(ROOT))) for _, handler in handlers]
         self.assertTrue(all(command[:3] == ["python3", "-B", str(SCRIPTS / "run-installed.py")] for command in commands))
         scripts = [command[3] for command in commands]
         self.assertTrue(all((SCRIPTS / script).is_file() for script in scripts))
         self.assertCountEqual(scripts, ["commit-guard.py", "verify-builds.sh", "mcp-long-command-guard.py", "prompt-reminders.py",
                                         "pr-description-reminder.py", "gd-card-reminder.py", "test-failure-reminder.py",
-                                        "test-failure-reminder.py"])
+                                        "test-failure-reminder.py", "summary-guard.py"])
 
     def test_claude_hooks_run_the_installed_version(self):
         with tempfile.TemporaryDirectory() as temporary:
