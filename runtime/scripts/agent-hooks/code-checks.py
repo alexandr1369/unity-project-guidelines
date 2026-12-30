@@ -871,6 +871,28 @@ def cancellation_source_name(lines, added, path=""):
             yield number, f"источник отмены назван {declared['name']}: по нему не видно, что лежит в поле, назови cts, поле — _cts"
 
 
+PLAYING_BEHAVIOUR = re.compile(r"\bclass\s+(?P<name>\w+)\s*:\s*MonoBehaviour\b")
+PUBLIC_METHOD = re.compile(r"^\s*public\s+(?:(?:static|async|virtual|override)\s+)*[\w.]+(?:<[^()=]*>)?(?:\[\])?\??\s+(?P<name>\w+)\s*(?:<[^()=]*>)?\s*\(")
+PLAYING_METHOD = re.compile(r"Play\w*|Stop\w*|Construct|Initialize|CleanUp|(?:Is|Has|Can)[A-Z]\w*")
+
+
+def playing_behaviour_name(lines, added, path=""):
+    # CODE_STYLE.md, «Типы»: роль класса стоит последним словом его имени. MonoBehaviour, у которого наружу только Play…
+    # с Initialize/CleanUp, остановкой и вопросами, — аниматор: <Что анимирует>Animator, а не имя движения, которое он показывает.
+    if "Assets/Code/" not in path or "/Tests/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    declared = next(((number, match["name"]) for number, line in enumerate(source, 1) if (match := PLAYING_BEHAVIOUR.search(line))), None)
+    if not declared or declared[0] not in added or declared[1].endswith("Animator"):
+        return
+    if any(re.match(r"\s*public\s+event\b", line) for line in source):
+        return
+    methods = [match["name"] for line in source if (match := PUBLIC_METHOD.match(line))]
+    if any(name.startswith("Play") for name in methods) and all(PLAYING_METHOD.fullmatch(name) for name in methods):
+        yield declared[0], (f"класс {declared[1]} наружу только играет анимацию (Play…): по роли это аниматор, "
+                            "назови его <Что анимирует>Animator, а слово о движении оставь методам и параметрам")
+
+
 CURTAIN_PLUGIN_COMPONENT = re.compile(r"\bclass\s+\w+\s*:\s*MonoBehaviour\b")
 
 
@@ -2896,7 +2918,7 @@ PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, c
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
                view_audio_source, window_factory_bypass, window_type_in_infrastructure, foreign_window_close,
-               flow_window_in_system, cancellation_source_name)
+               flow_window_in_system, cancellation_source_name, playing_behaviour_name)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -4801,7 +4823,7 @@ def self_test():
     flow = ["private bool CanShowDialogue => _curtainService.IsHidden;",
             "_dialogueService.IsDialogueTypeQueued<BoardCompleteDialogue>();",
             "PurchaseCompleteDialogue dialogue = _dialogueService.Open<PurchaseCompleteDialogue>(DialogueOpenMode.PushKeepPrevious);",
-            "_lobbyFlowStateMachine.Enter<TryPlayRewardsAnimationState>();"]
+            "_lobbyFlowStateMachine.Enter<PlayRewardsAnimationState>();"]
     assert [number for number, _ in flow_window_in_system(flow, {4}, shop_path)] == [2, 3], "the window belongs to the flow"
     assert not list(flow_window_in_system(flow[:3] + ["_stateMachine.Enter<RestartLevelState>();"], {1, 2, 3, 4}, shop_path))
     assert not list(flow_window_in_system(flow, {1, 2, 3, 4}, "src/game/Assets/Code/Meta/Lobby/States/FlowStates/DisplayState.cs"))
@@ -4814,6 +4836,26 @@ def self_test():
     flagged = [number for number, _ in cancellation_source_name(sources, set(range(1, len(sources) + 1)))]
     assert flagged == [1, 5], flagged
     print("cancellation-source-name self-test ok")
+    flight = ["public class RewardFlight : MonoBehaviour", "{", "    [field: SerializeField] public float NextFlightDelay { get; private set; }",
+              "    public bool CanPlay(Dictionary<RewardType, int> rewards) =>", "        rewards.ContainsKey(Type);",
+              "    public Sequence Play(float flightDelay, Camera camera)", "    {", "    }",
+              "    private Sequence PlayItemFlight(TrailRenderer item, Vector2 landingPoint, float flightDelay)", "    {", "    }", "}"]
+    every = set(range(1, len(flight) + 1))
+    flight_path = "src/game/Assets/Code/Gameplay/CollectedReward/Behaviours/RewardFlight.cs"
+    assert [number for number, _ in playing_behaviour_name(flight, every, flight_path)] == [1], "a class that only plays is an animator"
+    assert not list(playing_behaviour_name(flight, every - {1}, flight_path)), "an old class is judged when it is renamed or created"
+    assert not list(playing_behaviour_name([flight[0].replace("RewardFlight", "RewardItemsAnimator")] + flight[1:], every, flight_path))
+    counter = flight[:11] + ["    public void UpdateCount(int count)", "    {", "    }", "}"]
+    assert not list(playing_behaviour_name(counter, set(range(1, len(counter) + 1)), flight_path)), "a view that also shows data keeps its name"
+    assert not list(playing_behaviour_name(flight[:3] + ["    public void Initialize()", "    {", "    }", "}"], every, flight_path))
+    rewards = flight[:11] + ["    public Dictionary<RewardType, int> GetRewards() =>", "        _rewards;", "}"]
+    assert not list(playing_behaviour_name(rewards, set(range(1, len(rewards) + 1)), flight_path)), "a method with a generic result is seen"
+    button = flight[:11] + ["    public event Action Clicked;", "}"]
+    assert not list(playing_behaviour_name(button, set(range(1, len(button) + 1)), flight_path)), "a view that reports events keeps its name"
+    constructed = flight[:11] + ["    public void Construct(IAudioService audioService)", "    {", "    }", "}"]
+    assert list(playing_behaviour_name(constructed, set(range(1, len(constructed) + 1)), flight_path)), "Construct does not change the role"
+    assert not list(playing_behaviour_name(flight, every, "src/game/Assets/Code/Tests/PlayMode/RewardFlight.cs")), "Tests stay out"
+    print("playing-behaviour-name self-test ok")
     arms = ["    ObstacleType.Stone => (StoneName, StoneDescription, StoneMark, null, null),",
             "    ObstacleType.Resin => (ResinName, ResinDescription, ResinMark),",
             "    _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)",
