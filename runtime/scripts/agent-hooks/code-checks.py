@@ -821,6 +821,56 @@ def window_type_in_infrastructure(lines, added, path=""):
                            "который кончается вместе с окном, снимает его система, когда окна нет в очереди (IsDialogueTypeQueued)")
 
 
+WINDOW_CLOSE = re.compile(r"[dD]ialogueService\s*\.\s*Close\s*\(\s*(?P<window>[\w.]+)")
+OPEN_WINDOW_CLOSE = re.compile(r"\bOpenDialogue\s*\.\s*(?:Close|Hide)\s*\(")
+SERVICE_WINDOW = re.compile(r"\bOpenDialogue\s+is\s+\w+\s+(\w+)|\b(\w+)\s*=\s*[\w.]*\b(?:OpenDialogue\s*(?:as\s+\w+\s*)?;|GetQueuedDialogue\s*<)")
+
+
+def foreign_window_close(lines, added, path=""):
+    # ARCHITECTURE_GUIDELINES.md, «Экраны и полноэкранные диалоги»: окно закрывает себя само, по своей кнопке или по событию
+    # UI-сервиса. Окно, взятое из сервиса окон, закрывают только «Назад» и сам сервис; своё, которое класс открыл, закрывать можно.
+    if "Assets/Code/" not in path or any(part in path for part in ("/Tests/", "/Dialogues/Service/", "/BackButton/")):
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    taken = {name for match in SERVICE_WINDOW.finditer("\n".join(source)) for name in match.groups() if name}
+    for number in sorted(added):
+        line = source[number - 1] if number <= len(source) else ""
+        close = WINDOW_CLOSE.search(line)
+        if OPEN_WINDOW_CLOSE.search(line) or close and (close["window"].endswith("OpenDialogue") or close["window"] in taken):
+            yield number, ("чужое окно закрыто снаружи: окно закрывает себя само по событию UI-сервиса "
+                           "(образец — PurchaseHeartsDialogue и HeartsPurchased), здесь только сообщи о событии")
+
+
+FLOW_WINDOW = re.compile(r"(?:<\s*|\bis\s+)(?P<window>[A-Z]\w*(?:Dialogue|Window|Popup))\b")
+FLOW_ENTER = re.compile(r"\b_?\w*[fF]lowStateMachine\s*\.\s*Enter\s*<")
+
+
+def flow_window_in_system(lines, added, path=""):
+    # STATE_FLOW_AND_ASYNC.md, «Линейный поток состояний»: окно сценария открывает и ждёт state машины потока, отдельным
+    # шагом. Система, которая сама открывает или ищет окно и сама входит в машину, делит один сценарий между двумя местами.
+    if "/Systems/" not in path or "/Tests/" in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    windows = {number: match for number, line in enumerate(source, 1) if (match := FLOW_WINDOW.search(line))}
+    entries = {number for number, line in enumerate(source, 1) if FLOW_ENTER.search(line)}
+    if entries and added & (entries | windows.keys()):
+        for number, window in windows.items():
+            yield number, (f"система входит в машину потока и сама работает с окном {window['window']}: окно — первый шаг потока, "
+                           "открой его в отдельном state, по Closed переходи в следующий, а система пусть входит в этот state")
+
+
+CANCELLATION_SOURCE = re.compile(r"\bCancellationTokenSource\??\s+(?P<name>\w+)\s*(?=[=;,)])")
+
+
+def cancellation_source_name(lines, added, path=""):
+    # CODE_STYLE.md, «Поля и свойства»: источник отмены называют cts, поле — _cts, уточнение стоит перед ним: _animationCts.
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        declared = CANCELLATION_SOURCE.search(source[number - 1]) if number <= len(source) else None
+        if declared and not re.fullmatch(r"_?cts|_?[a-z]\w*Cts", declared["name"]):
+            yield number, f"источник отмены назван {declared['name']}: по нему не видно, что лежит в поле, назови cts, поле — _cts"
+
+
 CURTAIN_PLUGIN_COMPONENT = re.compile(r"\bclass\s+\w+\s*:\s*MonoBehaviour\b")
 
 
@@ -2845,7 +2895,8 @@ PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, c
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
-               view_audio_source, window_factory_bypass, window_type_in_infrastructure)
+               view_audio_source, window_factory_bypass, window_type_in_infrastructure, foreign_window_close,
+               flow_window_in_system, cancellation_source_name)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -4729,6 +4780,40 @@ def self_test():
     system_path = "src/game/Assets/Code/Gameplay/Features/Interact/Systems/DetectBoardClickSystem.cs"
     assert not list(window_type_in_infrastructure(closing, every, system_path)), "only infrastructure"
     print("window-type-in-infrastructure self-test ok")
+    foreign = ["_dialogueService.Close(_dialogueService.OpenDialogue);",
+               "if (_dialogueService.OpenDialogue is ShopDialogue shopDialogue)",
+               "    _dialogueService.Close(shopDialogue);",
+               "ShopDialogue queuedDialogue = _dialogueService.GetQueuedDialogue<ShopDialogue>();",
+               "_dialogueService.Close(queuedDialogue);",
+               "_dialogueService.OpenDialogue.Close();",
+               "DialogueService.Close(this);",
+               "LoadingDialogue dialogue = _dialogueService.Open<LoadingDialogue>();",
+               "_dialogueService.Close(dialogue);",
+               "_dialogueService.Close(_loadingDialogue);",
+               "_dialogueService.CloseAllDialogues();",
+               "(_dialogueService.IsQueueEmpty || _dialogueService.OpenDialogue is MagnetHintDialogue { Shown: true })"]
+    every = set(range(1, len(foreign) + 1))
+    shop_path = "src/game/Assets/Code/Meta/Shop/Systems/CollectShopProductSystem.cs"
+    flagged = [number for number, _ in foreign_window_close(foreign, every, shop_path)]
+    assert flagged == [1, 3, 5, 6], flagged
+    assert not list(foreign_window_close(foreign, every, handler_path)), "the back button closes any window"
+    print("foreign-window-close self-test ok")
+    flow = ["private bool CanShowDialogue => _curtainService.IsHidden;",
+            "_dialogueService.IsDialogueTypeQueued<BoardCompleteDialogue>();",
+            "PurchaseCompleteDialogue dialogue = _dialogueService.Open<PurchaseCompleteDialogue>(DialogueOpenMode.PushKeepPrevious);",
+            "_lobbyFlowStateMachine.Enter<TryPlayRewardsAnimationState>();"]
+    assert [number for number, _ in flow_window_in_system(flow, {4}, shop_path)] == [2, 3], "the window belongs to the flow"
+    assert not list(flow_window_in_system(flow[:3] + ["_stateMachine.Enter<RestartLevelState>();"], {1, 2, 3, 4}, shop_path))
+    assert not list(flow_window_in_system(flow, {1, 2, 3, 4}, "src/game/Assets/Code/Meta/Lobby/States/FlowStates/DisplayState.cs"))
+    assert not list(flow_window_in_system(["_lobbyFlowStateMachine.Enter<DisplayBoardCompleteDialogueState>();"], {1}, shop_path))
+    print("flow-window-in-system self-test ok")
+    sources = ["private CancellationTokenSource _animationCancellation;", "private CancellationTokenSource _cts;",
+               "private CancellationTokenSource _animationCts;", "using CancellationTokenSource cts = new CancellationTokenSource();",
+               "CancellationTokenSource source = CancellationTokenSource.CreateLinkedTokenSource(token);",
+               "_cts = new CancellationTokenSource();", "private readonly List<CancellationTokenSource> _sources = new();"]
+    flagged = [number for number, _ in cancellation_source_name(sources, set(range(1, len(sources) + 1)))]
+    assert flagged == [1, 5], flagged
+    print("cancellation-source-name self-test ok")
     arms = ["    ObstacleType.Stone => (StoneName, StoneDescription, StoneMark, null, null),",
             "    ObstacleType.Resin => (ResinName, ResinDescription, ResinMark),",
             "    _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)",
