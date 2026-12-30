@@ -804,6 +804,23 @@ def window_factory_bypass(lines, added, path=""):
                            "(IDialogueService.Open), а мешающий фон или кнопку «Назад» настраивают у окна и сервиса")
 
 
+WINDOW_TYPE_TEST = re.compile(r"\b(?:is|as)\s+(?:not\s+)?([A-Z]\w*(?:Dialogue|Window|Popup))\b"
+                              r"|\btypeof\(\s*([A-Z]\w*(?:Dialogue|Window|Popup))\s*\)")
+
+
+def window_type_in_infrastructure(lines, added, path=""):
+    # ARCHITECTURE_GUIDELINES.md, «Экраны и полноэкранные диалоги»: общий код закрывает любое окно одной строкой.
+    # Случай под одно окно дописывают для каждого следующего; конец режима замечает система, которая его ведёт.
+    if "Assets/Code/Infrastructure/" not in path:
+        return
+    source = blank_literals("\n".join(lines)).split("\n")
+    for number in sorted(added):
+        window = WINDOW_TYPE_TEST.search(source[number - 1]) if number <= len(source) else None
+        if window:
+            yield number, (f"общий код узнаёт окно {window[1] or window[2]} по типу: закрывай любое окно одной строкой, а режим, "
+                           "который кончается вместе с окном, снимает его система, когда окна нет в очереди (IsDialogueTypeQueued)")
+
+
 CURTAIN_PLUGIN_COMPONENT = re.compile(r"\bclass\s+\w+\s*:\s*MonoBehaviour\b")
 
 
@@ -2828,7 +2845,7 @@ PATH_CHECKS = (refresh_method_name, progress_data_default, update_toggle_name, c
                purchase_word, text_template, duration_fraction, emit_method_name, entity_creation_name, tween_timer,
                tween_final_callback, tween_lifetime_call, indexed_element_call, tween_manual_update,
                curtain_plugin_component, curtain_plugin_asset_path, tween_insert_callback, system_collection_field, switch_arm_empty,
-               view_audio_source, window_factory_bypass)
+               view_audio_source, window_factory_bypass, window_type_in_infrastructure)
 
 
 VOCABULARY_EXCLUDES = [":!*/Generated/*", ":!*/Tests/*", ":!*/Editor/*", ":!*/Plugins/*"]
@@ -4699,6 +4716,19 @@ def self_test():
                        "Tests/PlayMode/MagnetHintTests.cs"):
         assert not list(window_factory_bypass(windows, {1}, "src/game/Assets/Code/" + owner_path)), owner_path
     print("window-factory-bypass self-test ok")
+    closing = ["if (_dialogueService.OpenDialogue is MagnetHintDialogue)",
+               "if (_dialogueService.OpenDialogue is not MagnetHintDialogue { Shown: true })",
+               "if (dialogue.GetType() == typeof(MagnetHintDialogue))",
+               "_dialogueService.Close(_dialogueService.OpenDialogue, checkForPossibility: true);",
+               "_dialogueService.Open<LevelVictoryDialogue>();",
+               "string text = \"this is MagnetHintDialogue\";"]
+    handler_path = "src/game/Assets/Code/Infrastructure/BackButton/BackButtonHandler.cs"
+    every = set(range(1, len(closing) + 1))
+    flagged = [number for number, _ in window_type_in_infrastructure(closing, every, handler_path)]
+    assert flagged == [1, 2, 3], flagged
+    system_path = "src/game/Assets/Code/Gameplay/Features/Interact/Systems/DetectBoardClickSystem.cs"
+    assert not list(window_type_in_infrastructure(closing, every, system_path)), "only infrastructure"
+    print("window-type-in-infrastructure self-test ok")
     arms = ["    ObstacleType.Stone => (StoneName, StoneDescription, StoneMark, null, null),",
             "    ObstacleType.Resin => (ResinName, ResinDescription, ResinMark),",
             "    _ => throw new ArgumentOutOfRangeException(nameof(type), type, null)",
