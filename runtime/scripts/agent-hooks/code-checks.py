@@ -12,8 +12,20 @@ import sys
 from collections import Counter, defaultdict, namedtuple
 
 
+# Ответы команд на время одной проверки: правила спрашивают у git одно и то же, индекс за это время не меняется,
+# а на большом PR повторы занимали три четверти времени и проверка не укладывалась в лимит хука.
+answers = None
+
+
 def run(args, cwd):
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True).stdout
+    if answers is None:
+        return subprocess.run(args, cwd=cwd, capture_output=True, text=True).stdout
+
+    key = (str(cwd), *args)
+    if key not in answers:
+        answers[key] = subprocess.run(args, cwd=cwd, capture_output=True, text=True).stdout
+
+    return answers[key]
 
 
 def changed_lines(cwd, path, base):
@@ -3255,6 +3267,15 @@ def restored_pr_base_paths(cwd, paths):
 
 
 def violations(cwd):
+    global answers
+    answers = {}
+    try:
+        return index_problems(cwd)
+    finally:
+        answers = None
+
+
+def index_problems(cwd):
     found = {}
     changes = iter(run(["git", "diff", "--cached", "--name-status", "-M", "--diff-filter=AMR", "-z"], cwd).split("\0"))
     for status in changes:
@@ -4385,6 +4406,11 @@ def self_test():
             pr["baseRefOid"] = stacked_base
             assert not restored_pr_base_paths(cwd, [restored, edited])
             assert any(problem.startswith(restored + ":") for problem in violations(cwd))
+
+        with patch.object(subprocess, "run", side_effect=with_pr) as command:
+            violations(cwd)
+        asked = Counter(tuple(call.args[0]) for call in command.call_args_list)
+        assert max(asked.values()) == 1, f"One check asks git each question once: {asked.most_common(3)}"
     print("exact-pr-base-restoration self-test ok")
 
     def touched(sample):
